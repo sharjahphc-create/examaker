@@ -155,10 +155,13 @@ class OpenApiContractAndCryptoTest {
             )
         )
         // Lightweight API must never register or modify any global JCA provider
+        // (Compare before/after rather than asserting global absence because Robolectric's
+        // Android runtime registers its own BC provider when sharing a Gradle test worker JVM.)
         val providersAfter = Security.getProviders().map { "${it.name}:${it}:${it.javaClass.name}" }
-        assertEquals(providersBefore, providersAfter)
-        assertFalse(
-            Security.getProviders().any { it.javaClass.name == "org.bouncycastle.jce.provider.BouncyCastleProvider" }
+        assertEquals(
+            "Ed25519Verifier must not register or modify JCA Security providers",
+            providersBefore,
+            providersAfter,
         )
     }
 

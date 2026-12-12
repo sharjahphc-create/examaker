@@ -48,6 +48,14 @@ jobs:
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest
 
+      - name: Upload unit test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
 
