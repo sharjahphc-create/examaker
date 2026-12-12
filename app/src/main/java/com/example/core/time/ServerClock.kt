@@ -43,7 +43,7 @@ class ServerClock(
         deadlineMs = deadlineEpochMs
         extensionMin = extensionMinutes
         status = examStatus
-        pausedRemainingMs = if (examStatus == ExamStatus.PAUSED) {
+        pausedRemainingMs = if (examStatus == ExamStatus.PAUSED || examStatus == ExamStatus.NOT_STARTED) {
             max(0L, deadlineEpochMs - serverTimeMs)
         } else {
             null
@@ -72,7 +72,7 @@ class ServerClock(
         deadlineMs = deadlineEpochMs
         extensionMin = extensionMinutes
         status = examStatus
-        pausedRemainingMs = if (examStatus == ExamStatus.PAUSED) {
+        pausedRemainingMs = if (examStatus == ExamStatus.PAUSED || examStatus == ExamStatus.NOT_STARTED) {
             max(0L, deadlineEpochMs - anchorServerMs)
         } else {
             null
@@ -85,7 +85,7 @@ class ServerClock(
         val estimatedServerNow = if (anchorServerMs > 0L) anchorServerMs + elapsedDelta else 0L
         val remaining = when (status) {
             ExamStatus.ENDED -> 0L
-            ExamStatus.PAUSED -> pausedRemainingMs ?: max(0L, deadlineMs - estimatedServerNow)
+            ExamStatus.PAUSED, ExamStatus.NOT_STARTED -> pausedRemainingMs ?: max(0L, deadlineMs - estimatedServerNow)
             ExamStatus.ACTIVE -> if (deadlineMs > 0L) max(0L, deadlineMs - estimatedServerNow) else 0L
         }
         return ExamClockSnapshot(

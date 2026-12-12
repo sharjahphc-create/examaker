@@ -52,6 +52,7 @@ import java.util.concurrent.Executors
 
 @Composable
 fun QrScannerDialog(
+    showDemoButton: Boolean,
     onQrDetected: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -115,13 +116,15 @@ fun QrScannerDialog(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = { onQrDetected(FakeExamServer.SAMPLE_QR_PAYLOAD) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("demo_qr_fill_button"),
-                ) {
-                    Text(stringResource(R.string.join_qr_demo_fill))
+                if (showDemoButton) {
+                    OutlinedButton(
+                        onClick = { onQrDetected(FakeExamServer.SAMPLE_QR_PAYLOAD) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("demo_qr_fill_button"),
+                    ) {
+                        Text(stringResource(R.string.join_qr_demo_fill))
+                    }
                 }
             }
         },

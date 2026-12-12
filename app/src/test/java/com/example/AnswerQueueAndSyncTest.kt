@@ -219,4 +219,105 @@ class AnswerQueueAndSyncTest {
         assertTrue(isolatedDao.getAnswersSnapshot().isEmpty())
         assertTrue(isolatedDao.getUnacknowledgedEvents().isEmpty())
     }
+
+    @Test
+    fun `SEQUENCE_GAP reconciles via resyncState highestSequenceAcked without losing trailing events`() = runTest {
+        val e1 = repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "a")).getOrThrow()
+        val e2 = repo.saveAnswerLocally("exam_bio_101", "sess", "q_3", AnswerPayload(booleanAnswer = true)).getOrThrow()
+
+        var batchCalls = 0
+        val scriptedServer = object : com.example.core.network.ExamServerApi by server {
+            override suspend fun submitAnswerBatch(
+                sessionToken: String,
+                events: List<com.example.core.model.AnswerEvent>,
+            ): Result<List<com.example.core.model.AnswerAck>> {
+                batchCalls += 1
+                return if (batchCalls == 1) {
+                    // Simulate server having already committed seq 1 (lost ack), returning SEQUENCE_GAP on seq 2
+                    Result.success(
+                        events.map { ev ->
+                            com.example.core.model.AnswerAck(
+                                eventId = ev.eventId,
+                                questionId = ev.questionId,
+                                sequenceNumber = ev.sequenceNumber,
+                                serverTimeMs = 1_000_000L,
+                                duplicate = false,
+                                status = com.example.core.model.AnswerAckStatus.SEQUENCE_GAP,
+                                expectedSequence = 2L,
+                            )
+                        }
+                    )
+                } else {
+                    server.submitAnswerBatch(sessionToken, events)
+                }
+            }
+
+            override suspend fun resyncState(
+                sessionToken: String,
+                lastKnownSeq: Long,
+            ): Result<com.example.core.model.ResyncResponse> {
+                return Result.success(
+                    com.example.core.model.ResyncResponse(
+                        acknowledgedEventIds = emptySet(),
+                        highestSequenceAcked = 1L,
+                        heartbeat = com.example.core.model.HeartbeatResponse(
+                            serverTimeMs = 1_000_100L,
+                            deadlineEpochMs = 2_000_000L,
+                            extensionMinutes = 0,
+                            examStatus = com.example.core.model.ExamStatus.ACTIVE,
+                        ),
+                    )
+                )
+            }
+        }
+
+        val gapRepo = ExamRepository(
+            dao = dao,
+            serverApi = scriptedServer,
+            crypto = TestPayloadCrypto(),
+            serverClock = ServerClock(elapsedRealtimeMs = { 10_000L }, wallClockMs = { 1_000_000L }),
+        )
+        val restored = gapRepo.restoreSessionIfPresent().getOrThrow()
+        assertNotNull(restored)
+
+        // First flush hits SEQUENCE_GAP -> resync marks seq 1 acknowledged, leaving seq 2 pending
+        val firstFlush = gapRepo.flushQueue()
+        assertFalse(firstFlush)
+        assertEquals(listOf(e2.eventId), dao.getUnacknowledgedEvents().map { it.eventId })
+
+        // Subsequent retry flushes seq 2 cleanly
+        val secondFlush = gapRepo.flushQueue()
+        assertTrue(secondFlush)
+        assertEquals(0, dao.getUnacknowledgedEvents().size)
+        assertEquals(true, server.getLatestAnswerForQuestion("q_3")?.booleanAnswer)
+        assertTrue(e1.eventId != e2.eventId)
+    }
+
+    @Test
+    fun `401 session expiration sets sessionExpired flag and preserves local answers after token clear`() = runTest {
+        repo.saveAnswerLocally("exam_bio_101", "sess", "q_4", AnswerPayload(textAnswer = "Keep my draft")).getOrThrow()
+
+        val expiringServer = object : com.example.core.network.ExamServerApi by server {
+            override suspend fun sendHeartbeat(sessionToken: String): Result<com.example.core.model.HeartbeatResponse> {
+                return Result.failure(com.example.core.model.SessionExpiredException())
+            }
+        }
+        val expiringRepo = ExamRepository(
+            dao = dao,
+            serverApi = expiringServer,
+            crypto = TestPayloadCrypto(),
+            serverClock = ServerClock(elapsedRealtimeMs = { 10_000L }, wallClockMs = { 1_000_000L }),
+        )
+        expiringRepo.restoreSessionIfPresent().getOrThrow()
+
+        val hb = expiringRepo.sendHeartbeat()
+        assertTrue(hb.isFailure)
+        assertTrue(expiringRepo.sessionExpired.value)
+
+        expiringRepo.clearExpiredSessionTokenOnly()
+        assertFalse(expiringRepo.sessionExpired.value)
+        assertEquals("", dao.getSession()?.encryptedSessionToken)
+        assertEquals(1, dao.getAnswersSnapshot().size)
+        assertEquals(1, dao.getUnacknowledgedEvents().size)
+    }
 }

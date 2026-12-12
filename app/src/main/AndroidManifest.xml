@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Local classroom HTTPS/WSS connection to the teacher exam server (DECISIONS.md §6.7) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Camera is requested only when the student opens the QR code scanner -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature

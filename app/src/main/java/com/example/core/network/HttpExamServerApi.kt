@@ -1,0 +1,910 @@
+package com.example.core.network
+
+import com.example.core.model.AnswerAck
+import com.example.core.model.AnswerAckStatus
+import com.example.core.model.AnswerEvent
+import com.example.core.model.AnswerPayload
+import com.example.core.model.ExamPackage
+import com.example.core.model.ExamServerEndpoint
+import com.example.core.model.ExamStatus
+import com.example.core.model.HeartbeatResponse
+import com.example.core.model.JsonSerialization
+import com.example.core.model.LiveServerEvent
+import com.example.core.model.ObservableEvent
+import com.example.core.model.Question
+import com.example.core.model.QuestionOption
+import com.example.core.model.QuestionType
+import com.example.core.model.ReceiptVerificationStatus
+import com.example.core.model.ResyncResponse
+import com.example.core.model.ServerConnectionResult
+import com.example.core.model.SessionExpiredException
+import com.example.core.model.SessionRevokeReason
+import com.example.core.model.StudentLoginResult
+import com.example.core.model.SubmissionReceipt
+import com.example.core.model.SubmissionRequest
+import com.example.core.model.SubmissionResult
+import com.example.core.security.ReceiptSignatureVerifier
+import com.example.core.security.SafeLogger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.random.Random
+
+/**
+ * Real HTTPS REST + WSS client implementing `openapi.yaml` (ExamMaker Student API v0.1.0-draft)
+ * and `DECISIONS.md` TLS SPKI pinning + Ed25519 receipt verification.
+ */
+class HttpExamServerApi(
+    private val pinVerifier: SpkiCertificatePinVerifier = SpkiCertificatePinVerifier(),
+    private val appVersion: String = "1.0",
+) : ExamServerApi {
+
+    companion object {
+        const val CLIENT_API_VERSION = 1
+        const val MIN_SERVER_API_VERSION = 1
+        private const val MAX_BATCH_EVENTS = 50
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    }
+
+    @Volatile
+    private var activeEndpoint: ExamServerEndpoint? = null
+
+    @Volatile
+    private var activeClient: OkHttpClient? = null
+
+    @Volatile
+    private var activeSessionId: String = ""
+
+    @Volatile
+    private var activeStudentId: String = ""
+
+    @Volatile
+    private var activeStudentName: String = ""
+
+    @Volatile
+    private var activeExamTitle: String = ""
+
+    @Volatile
+    private var activeTotalQuestions: Int = 0
+
+    @Volatile
+    private var activeAnsweredCount: Int = 0
+
+    @Volatile
+    private var activeDeadlineMs: Long = 0L
+
+    @Volatile
+    private var activeReceiptPublicKey: String? = null
+
+    @Volatile
+    private var activeVerificationCode: String = "VERIFIED-QR"
+
+    @Volatile
+    private var lastKnownSeq: Long = 0L
+
+    @Volatile
+    private var latestSessionState: SessionStateDto? = null
+
+    @Volatile
+    private var questionTypesById: Map<String, QuestionType> = emptyMap()
+
+    fun configureRestoredSession(
+        endpoint: ExamServerEndpoint,
+        studentId: String,
+        studentName: String,
+        exam: ExamPackage,
+        lastKnownSequence: Long,
+        answeredCount: Int,
+    ) {
+        activeEndpoint = endpoint
+        activeClient = buildClient(endpoint) {}
+        activeSessionId = exam.sessionId
+        activeStudentId = studentId
+        activeStudentName = studentName
+        activeExamTitle = exam.title
+        activeTotalQuestions = exam.questions.size
+        activeAnsweredCount = answeredCount
+        activeDeadlineMs = exam.deadlineEpochMs
+        activeReceiptPublicKey = exam.receiptPublicKeyBase64Url ?: endpoint.receiptPublicKeyBase64Url
+        lastKnownSeq = lastKnownSequence
+        questionTypesById = exam.questions.associate { it.id to it.type }
+    }
+
+    fun updateSequenceAndAnswerSummary(latestSeq: Long, answeredCount: Int) {
+        lastKnownSeq = latestSeq
+        activeAnsweredCount = answeredCount
+    }
+
+    private fun buildClient(
+        endpoint: ExamServerEndpoint,
+        onPresentedFingerprint: (String) -> Unit,
+    ): OkHttpClient {
+        val tls = pinVerifier.buildTlsConfig(endpoint, onPresentedFingerprint)
+        return OkHttpClient.Builder()
+            .sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
+            .hostnameVerifier(tls.hostnameVerifier)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .pingInterval(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun baseHttpsUrl(endpoint: ExamServerEndpoint): String =
+        "https://${endpoint.host}:${endpoint.port}"
+
+    private fun requireClientAndEndpoint(): Pair<OkHttpClient, ExamServerEndpoint> {
+        val endpoint = activeEndpoint
+            ?: throw IllegalStateException("No exam server endpoint configured.")
+        val client = activeClient ?: buildClient(endpoint) {}.also { activeClient = it }
+        return client to endpoint
+    }
+
+    override suspend fun connectAndCheckVersion(
+        endpoint: ExamServerEndpoint,
+        clientApiVersion: Int,
+    ): ServerConnectionResult = withContext(Dispatchers.IO) {
+        val capturedFp = AtomicReference<String?>(null)
+        val client = buildClient(endpoint) { fp -> capturedFp.compareAndSet(null, fp) }
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/hello")
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code == 429) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    val retryMs = err?.retryAfterMs
+                        ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
+                    return@withContext ServerConnectionResult.RateLimited("ERR-RATE-429", retryMs)
+                }
+                if (!response.isSuccessful) {
+                    return@withContext ServerConnectionResult.NetworkError(
+                        supportCode = "ERR-NET-${response.code}",
+                        detail = "HTTP ${response.code}",
+                    )
+                }
+
+                val hello = JsonSerialization.fromJson<HelloDto>(body)
+                    ?: return@withContext ServerConnectionResult.NetworkError(
+                        supportCode = "ERR-PARSE-HELLO",
+                        detail = "Invalid server hello response",
+                    )
+
+                val compatible = clientApiVersion >= hello.minClientApiVersion &&
+                    hello.apiVersion >= MIN_SERVER_API_VERSION
+                if (!compatible) {
+                    return@withContext ServerConnectionResult.VersionIncompatible("ERR-VER-03")
+                }
+
+                val presentedFp = capturedFp.get() ?: endpoint.certFingerprint.orEmpty()
+                val verificationCode = if (presentedFp.isNotBlank()) {
+                    VerificationCodeGenerator.compute(endpoint.joinCode, presentedFp)
+                } else {
+                    ""
+                }
+
+                // Pin future calls on this session to the verified/captured SPKI fingerprint
+                val pinnedEndpoint = if (endpoint.certFingerprint == null && presentedFp.isNotBlank()) {
+                    endpoint.copy(certFingerprint = presentedFp)
+                } else {
+                    endpoint
+                }
+                activeEndpoint = pinnedEndpoint
+                activeClient = buildClient(pinnedEndpoint) {}
+                activeVerificationCode = verificationCode
+
+                ServerConnectionResult.Connected(
+                    serverName = hello.serverName?.takeIf { it.isNotBlank() }
+                        ?: "${endpoint.host}:${endpoint.port}",
+                    verificationCode = verificationCode,
+                    apiVersion = hello.apiVersion,
+                    minClientApiVersion = hello.minClientApiVersion,
+                    examTitle = "",
+                    isPracticeMode = false,
+                    requiresVerificationConfirmation = !endpoint.joinedViaQr,
+                    receiptPublicKeyBase64Url = endpoint.receiptPublicKeyBase64Url,
+                    capturedSpkiFingerprintHex = presentedFp.takeIf { it.isNotBlank() },
+                )
+            }
+        } catch (e: CertificatePinMismatchException) {
+            SafeLogger.warn("TLS SPKI mismatch during hello: ${e.message}")
+            ServerConnectionResult.CertificateMismatch("ERR-TLS-02")
+        } catch (e: IOException) {
+            SafeLogger.warn("Network failure during /v1/hello: ${e.javaClass.simpleName}")
+            ServerConnectionResult.NetworkError("ERR-NET-01", e.message ?: "Server unreachable")
+        }
+    }
+
+    override suspend fun login(
+        endpoint: ExamServerEndpoint,
+        studentId: String,
+        pin: String,
+    ): StudentLoginResult = withContext(Dispatchers.IO) {
+        val currentEndpoint = activeEndpoint?.takeIf {
+            it.host == endpoint.host && it.port == endpoint.port
+        } ?: endpoint
+        activeEndpoint = currentEndpoint
+        val client = buildClient(currentEndpoint) {}.also { activeClient = it }
+
+        val payloadJson = JsonSerialization.toJson(
+            LoginRequestDto(
+                joinCode = currentEndpoint.joinCode.trim(),
+                studentId = studentId.trim(),
+                pin = pin.trim(),
+                clientApiVersion = CLIENT_API_VERSION,
+                appVersion = appVersion,
+            )
+        )
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(currentEndpoint)}/v1/login")
+            .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val dto = JsonSerialization.fromJson<LoginResponseDto>(body)
+                        ?: return@withContext StudentLoginResult.NetworkError("ERR-PARSE-LOGIN")
+
+                    activeSessionId = dto.sessionId
+                    activeStudentId = dto.student.studentId
+                    activeStudentName = dto.student.displayName
+                    activeExamTitle = dto.exam.title
+                    activeReceiptPublicKey = currentEndpoint.receiptPublicKeyBase64Url ?: dto.receiptPublicKey
+
+                    return@withContext StudentLoginResult.RosterMatch(
+                        studentId = dto.student.studentId,
+                        displayName = dto.student.displayName,
+                        sessionToken = dto.sessionToken,
+                        sessionId = dto.sessionId,
+                        examId = dto.exam.examId,
+                        examTitle = dto.exam.title,
+                        serverTimeMs = dto.serverTimeMs,
+                        tokenExpiresAtMs = dto.tokenExpiresAtMs,
+                        receiptPublicKeyBase64Url = dto.receiptPublicKey,
+                    )
+                }
+
+                val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                when (response.code) {
+                    401, 403 -> when (err?.code) {
+                        "ACCOUNT_LOCKED" -> StudentLoginResult.AccountLocked("ERR-AUTH-LOCKED")
+                        else -> StudentLoginResult.InvalidCredentials("ERR-AUTH-05")
+                    }
+                    409 -> StudentLoginResult.SessionExists("ERR-AUTH-CONFLICT")
+                    426 -> StudentLoginResult.VersionIncompatible("ERR-VER-03")
+                    429 -> {
+                        val retryMs = err?.retryAfterMs
+                            ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
+                        StudentLoginResult.RateLimited("ERR-RATE-429", retryMs)
+                    }
+                    else -> StudentLoginResult.NetworkError("ERR-NET-${response.code}", err?.message.orEmpty())
+                }
+            }
+        } catch (e: CertificatePinMismatchException) {
+            SafeLogger.warn("TLS SPKI mismatch during login")
+            StudentLoginResult.NetworkError("ERR-TLS-02", "Certificate mismatch")
+        } catch (e: IOException) {
+            SafeLogger.warn("Network failure during /v1/login: ${e.javaClass.simpleName}")
+            StudentLoginResult.NetworkError("ERR-NET-04", e.message ?: "Server unreachable")
+        }
+    }
+
+    override suspend fun confirmIdentity(sessionToken: String, confirmed: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse { return@withContext false }
+            val path = if (confirmed) "/v1/session/confirm" else "/v1/session/not-me"
+            val request = Request.Builder()
+                .url("${baseHttpsUrl(endpoint)}$path")
+                .header("Authorization", "Bearer $sessionToken")
+                .post("{}".toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            try {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (response.code == 401) {
+                        throw SessionExpiredException()
+                    }
+                    if (!response.isSuccessful) return@withContext false
+                    if (confirmed) {
+                        JsonSerialization.fromJson<SessionStateDto>(body)?.let { state ->
+                            latestSessionState = state
+                            lastKnownSeq = state.lastAcceptedSequence
+                            state.studentDeadlineMs?.let { activeDeadlineMs = it }
+                        }
+                    }
+                    true
+                }
+            } catch (e: SessionExpiredException) {
+                throw e
+            } catch (e: IOException) {
+                false
+            }
+        }
+
+    override suspend fun fetchExam(sessionToken: String): Result<ExamPackage> = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+
+        // Fetch session state if we don't have a fresh one from /v1/session/confirm
+        val sessionState = latestSessionState ?: fetchSessionStateRaw(client, endpoint, sessionToken)
+            .getOrElse { return@withContext Result.failure(it) }
+
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/exam")
+            .header("Authorization", "Bearer $sessionToken")
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code == 401) {
+                    return@withContext Result.failure(SessionExpiredException())
+                }
+                if (!response.isSuccessful) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    return@withContext Result.failure(
+                        IllegalStateException(err?.message ?: "ERR-EXAM-${response.code}")
+                    )
+                }
+
+                val dto = JsonSerialization.fromJson<ExamPayloadDto>(body)
+                    ?: return@withContext Result.failure(IllegalStateException("ERR-PARSE-EXAM"))
+
+                val mappedQuestions = dto.questions.map { q ->
+                    val qType = runCatching { QuestionType.valueOf(q.type) }
+                        .getOrDefault(QuestionType.SHORT_ANSWER)
+                    Question(
+                        id = q.questionId,
+                        prompt = q.prompt,
+                        type = qType,
+                        options = q.options.orEmpty().map { opt ->
+                            QuestionOption(
+                                id = opt.optionId,
+                                label = opt.text,
+                                assetId = opt.assetId,
+                            )
+                        },
+                        assetIds = q.assetIds.orEmpty(),
+                    )
+                }
+
+                questionTypesById = mappedQuestions.associate { it.id to it.type }
+                activeExamTitle = dto.title
+                activeTotalQuestions = mappedQuestions.size
+                val deadlineMs = sessionState.studentDeadlineMs ?: (sessionState.serverTimeMs + 60 * 60_000L)
+                activeDeadlineMs = deadlineMs
+
+                Result.success(
+                    ExamPackage(
+                        examId = dto.examId,
+                        sessionId = sessionState.sessionId.ifBlank { activeSessionId },
+                        title = dto.title,
+                        isPracticeMode = false,
+                        questions = mappedQuestions,
+                        serverTimeMs = sessionState.serverTimeMs,
+                        deadlineEpochMs = deadlineMs,
+                        extensionMinutes = 0,
+                        examStatus = parseExamStatus(sessionState.examStatus),
+                        instructions = dto.instructions,
+                        receiptPublicKeyBase64Url = activeReceiptPublicKey ?: endpoint.receiptPublicKeyBase64Url,
+                    )
+                )
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun sendHeartbeat(sessionToken: String): Result<HeartbeatResponse> =
+        withContext(Dispatchers.IO) {
+            val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+                return@withContext Result.failure(it)
+            }
+
+            val reqJson = JsonSerialization.toJson(
+                HeartbeatRequestDto(
+                    sessionId = activeSessionId,
+                    lastKnownSequence = lastKnownSeq,
+                )
+            )
+            val request = Request.Builder()
+                .url("${baseHttpsUrl(endpoint)}/v1/heartbeat")
+                .header("Authorization", "Bearer $sessionToken")
+                .post(reqJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            try {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (response.code == 401) {
+                        return@withContext Result.failure(SessionExpiredException())
+                    }
+                    if (!response.isSuccessful) {
+                        return@withContext Result.failure(IOException("HTTP ${response.code}"))
+                    }
+                    val dto = JsonSerialization.fromJson<HeartbeatResponseDto>(body)
+                        ?: return@withContext Result.failure(IOException("Invalid heartbeat JSON"))
+
+                    val deadline = dto.studentDeadlineMs ?: activeDeadlineMs
+                    activeDeadlineMs = deadline
+                    Result.success(
+                        HeartbeatResponse(
+                            serverTimeMs = dto.serverTimeMs,
+                            deadlineEpochMs = deadline,
+                            extensionMinutes = 0,
+                            examStatus = parseExamStatus(dto.examStatus),
+                        )
+                    )
+                }
+            } catch (e: IOException) {
+                Result.failure(e)
+            }
+        }
+
+    override suspend fun submitAnswerEvent(
+        sessionToken: String,
+        event: AnswerEvent,
+    ): Result<AnswerAck> = submitAnswerBatch(sessionToken, listOf(event)).map { it.first() }
+
+    override suspend fun submitAnswerBatch(
+        sessionToken: String,
+        events: List<AnswerEvent>,
+    ): Result<List<AnswerAck>> = withContext(Dispatchers.IO) {
+        if (events.isEmpty()) return@withContext Result.success(emptyList())
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+
+        val allAcks = mutableListOf<AnswerAck>()
+        val eventLookup = events.associateBy { it.eventId }
+
+        for (chunk in events.chunked(MAX_BATCH_EVENTS)) {
+            val dtoEvents = chunk.map { event ->
+                val payloadMap = toOpenApiPayloadMap(event)
+                AnswerEventDto(
+                    eventId = event.eventId,
+                    examId = event.examId,
+                    sessionId = event.sessionId,
+                    questionId = event.questionId,
+                    sequenceNumber = event.sequenceNumber,
+                    clientTimestampMs = event.clientTimestampMs,
+                    schemaVersion = event.schemaVersion,
+                    payload = payloadMap,
+                )
+            }
+            val bodyJson = JsonSerialization.toJson(AnswerBatchRequestDto(dtoEvents))
+            val request = Request.Builder()
+                .url("${baseHttpsUrl(endpoint)}/v1/answers")
+                .header("Authorization", "Bearer $sessionToken")
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            try {
+                client.newCall(request).execute().use { response ->
+                    val respBody = response.body?.string().orEmpty()
+                    if (response.code == 401) {
+                        return@withContext Result.failure(SessionExpiredException())
+                    }
+                    if (!response.isSuccessful) {
+                        val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                        return@withContext Result.failure(
+                            IOException(err?.message ?: "HTTP ${response.code}")
+                        )
+                    }
+
+                    val batchResp = JsonSerialization.fromJson<AnswerBatchResponseDto>(respBody)
+                        ?: return@withContext Result.failure(IOException("Invalid answers batch response"))
+                    lastKnownSeq = maxOf(lastKnownSeq, batchResp.lastAcceptedSequence)
+
+                    for (ackDto in batchResp.acks) {
+                        val matchingEvent = eventLookup[ackDto.eventId]
+                        val ackStatus = runCatching { AnswerAckStatus.valueOf(ackDto.status) }
+                            .getOrDefault(AnswerAckStatus.REJECTED)
+                        allAcks.add(
+                            AnswerAck(
+                                eventId = ackDto.eventId,
+                                questionId = matchingEvent?.questionId.orEmpty(),
+                                sequenceNumber = matchingEvent?.sequenceNumber ?: 0L,
+                                serverTimeMs = batchResp.serverTimeMs,
+                                duplicate = ackStatus == AnswerAckStatus.DUPLICATE,
+                                status = ackStatus,
+                                expectedSequence = ackDto.expectedSequence,
+                                reason = ackDto.reason,
+                            )
+                        )
+                    }
+                }
+            } catch (e: IOException) {
+                return@withContext Result.failure(e)
+            }
+        }
+        Result.success(allAcks)
+    }
+
+    override suspend fun resyncState(
+        sessionToken: String,
+        lastKnownSeq: Long,
+    ): Result<ResyncResponse> = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+        fetchSessionStateRaw(client, endpoint, sessionToken).map { dto ->
+            this@HttpExamServerApi.lastKnownSeq = dto.lastAcceptedSequence
+            val deadline = dto.studentDeadlineMs ?: activeDeadlineMs
+            activeDeadlineMs = deadline
+            val heartbeat = HeartbeatResponse(
+                serverTimeMs = dto.serverTimeMs,
+                deadlineEpochMs = deadline,
+                extensionMinutes = 0,
+                examStatus = parseExamStatus(dto.examStatus),
+            )
+            val subResult = dto.submission?.let { mapSubmissionResultDto(it, endpoint) }
+            ResyncResponse(
+                acknowledgedEventIds = emptySet(),
+                highestSequenceAcked = dto.lastAcceptedSequence,
+                heartbeat = heartbeat,
+                submission = subResult,
+            )
+        }
+    }
+
+    override suspend fun submitExam(
+        sessionToken: String,
+        request: SubmissionRequest,
+    ): SubmissionResult = withContext(Dispatchers.IO) {
+        if (request.serverFinalized) {
+            return@withContext pollSubmissionStatus(sessionToken, request)
+        }
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext SubmissionResult.PendingConnection("ERR-SUB-CLIENT")
+        }
+        val bodyJson = JsonSerialization.toJson(
+            SubmissionRequestDto(
+                sessionId = request.sessionId,
+                idempotencyKey = request.idempotencyKey,
+            )
+        )
+        val httpReq = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/submission")
+            .header("Authorization", "Bearer $sessionToken")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        executeSubmissionCall(client, endpoint, httpReq)
+    }
+
+    override suspend fun pollSubmissionStatus(
+        sessionToken: String,
+        request: SubmissionRequest,
+    ): SubmissionResult = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext SubmissionResult.PendingConnection("ERR-SUB-CLIENT")
+        }
+        val httpReq = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/submission")
+            .header("Authorization", "Bearer $sessionToken")
+            .get()
+            .build()
+
+        executeSubmissionCall(client, endpoint, httpReq)
+    }
+
+    private fun executeSubmissionCall(
+        client: OkHttpClient,
+        endpoint: ExamServerEndpoint,
+        httpReq: Request,
+    ): SubmissionResult {
+        return try {
+            client.newCall(httpReq).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code == 401) {
+                    return SubmissionResult.ServerRejected(
+                        supportCode = "ERR-AUTH-EXPIRED",
+                        message = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
+                    )
+                }
+                if (!response.isSuccessful) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    return if (err?.retryable == true || response.code >= 500) {
+                        SubmissionResult.PendingConnection("ERR-SUB-${response.code}")
+                    } else {
+                        SubmissionResult.ServerRejected(
+                            supportCode = err?.code ?: "ERR-SUB-${response.code}",
+                            message = err?.message ?: "Submission rejected by server.",
+                        )
+                    }
+                }
+                val dto = JsonSerialization.fromJson<SubmissionResultDto>(body)
+                    ?: return SubmissionResult.PendingConnection("ERR-SUB-PARSE")
+                mapSubmissionResultDto(dto, endpoint)
+            }
+        } catch (e: IOException) {
+            SubmissionResult.PendingConnection("ERR-SUB-10")
+        }
+    }
+
+    private fun mapSubmissionResultDto(
+        dto: SubmissionResultDto,
+        endpoint: ExamServerEndpoint,
+    ): SubmissionResult {
+        if (dto.state != "SUBMITTED" || dto.receipt == null) {
+            return SubmissionResult.PendingConnection("ERR-SUB-PENDING")
+        }
+
+        val r = dto.receipt
+        val verificationCode = activeVerificationCode.ifBlank {
+            endpoint.certFingerprint?.let { fp ->
+                VerificationCodeGenerator.compute(endpoint.joinCode, fp)
+            } ?: "VERIFIED-TLS"
+        }
+
+        val unsignedReceipt = SubmissionReceipt(
+            receiptId = r.receiptId,
+            submissionId = r.submissionId,
+            examId = r.examId,
+            sessionId = activeSessionId,
+            studentId = r.studentId,
+            studentName = activeStudentName.ifBlank { r.studentId },
+            examTitle = activeExamTitle.ifBlank { r.examId },
+            submittedAtServerMs = r.serverTimestampMs,
+            answeredCount = activeAnsweredCount,
+            totalQuestions = activeTotalQuestions,
+            answersSha256Hex = r.answersSha256Hex,
+            signature = r.signature,
+            verificationShortCode = verificationCode,
+            verificationStatus = ReceiptVerificationStatus.VERIFICATION_FAILED,
+            serverFinalized = r.serverFinalized,
+        )
+
+        val pinnedPk = endpoint.receiptPublicKeyBase64Url ?: activeReceiptPublicKey
+        val validAlgorithm = r.receiptVersion == "exammaker-receipt-v1" &&
+            r.signatureAlgorithm == "Ed25519"
+        val signatureOk = validAlgorithm &&
+            !pinnedPk.isNullOrBlank() &&
+            ReceiptSignatureVerifier.verifyReceipt(unsignedReceipt, pinnedPk)
+
+        return if (signatureOk) {
+            SubmissionResult.Confirmed(
+                unsignedReceipt.copy(verificationStatus = ReceiptVerificationStatus.VERIFIED_ED25519)
+            )
+        } else {
+            SubmissionResult.VerificationFailed(
+                supportCode = "ERR-RCPT-SIG",
+                message = "The submission receipt signature could not be verified. Ask your teacher before leaving.",
+            )
+        }
+    }
+
+    override suspend fun reportObservableEvent(
+        sessionToken: String,
+        event: ObservableEvent,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val bodyJson = JsonSerialization.toJson(
+            LifecycleBatchRequestDto(
+                events = listOf(
+                    LifecycleEventDto(
+                        eventId = event.eventId,
+                        type = event.type.name,
+                        clientTimestampMs = event.clientTimestampMs,
+                        durationMs = event.durationMs,
+                    )
+                )
+            )
+        )
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/lifecycle-events")
+            .header("Authorization", "Bearer $sessionToken")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) {
+                    return@withContext Result.failure(SessionExpiredException())
+                }
+                if (response.isSuccessful) Result.success(Unit)
+                else Result.failure(IOException("HTTP ${response.code}"))
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchAssetBytes(
+        sessionToken: String,
+        assetId: String,
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val encodedAssetId = URLEncoder.encode(assetId, "UTF-8")
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/assets/$encodedAssetId")
+            .header("Authorization", "Bearer $sessionToken")
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 401) {
+                    return@withContext Result.failure(SessionExpiredException())
+                }
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(IOException("HTTP ${response.code}"))
+                }
+                val bytes = response.body?.bytes()
+                    ?: return@withContext Result.failure(IOException("Empty asset body"))
+                Result.success(bytes)
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
+    override fun observeLiveEvents(sessionToken: String): Flow<LiveServerEvent> = callbackFlow {
+        val endpoint = activeEndpoint
+        val client = activeClient
+        if (endpoint == null || client == null) {
+            close()
+            return@callbackFlow
+        }
+
+        var currentSocket: WebSocket? = null
+        val reconnectJob = launch(Dispatchers.IO) {
+            var failures = 0
+            while (isActive) {
+                val request = Request.Builder()
+                    .url("wss://${endpoint.host}:${endpoint.port}/v1/live")
+                    .header("Authorization", "Bearer $sessionToken")
+                    .build()
+
+                val socketClosedSignal = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                currentSocket = client.newWebSocket(
+                    request,
+                    object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            failures = 0
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            parseLiveMessage(text)?.let { event ->
+                                trySend(event)
+                            }
+                        }
+
+                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                            socketClosedSignal.complete(code == 1008 || code == 4401)
+                        }
+
+                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                            val unauthorized = response?.code == 401
+                            if (unauthorized) {
+                                trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.EXPIRED_OR_UNKNOWN))
+                            }
+                            socketClosedSignal.complete(unauthorized)
+                        }
+                    },
+                )
+
+                val stopReconnecting = socketClosedSignal.await()
+                if (stopReconnecting || !isActive) break
+
+                failures += 1
+                val base = min(30_000L, 1000L * (1L shl min(failures - 1, 5)))
+                val jitter = Random.nextDouble(-0.20, 0.20)
+                val waitMs = (base * (1.0 + jitter)).roundToLong().coerceIn(800L, 36_000L)
+                delay(waitMs)
+            }
+        }
+
+        awaitClose {
+            reconnectJob.cancel()
+            currentSocket?.close(1000, "Session ended")
+        }
+    }
+
+    private fun parseLiveMessage(raw: String): LiveServerEvent? {
+        val dto = JsonSerialization.fromJson<WsLiveMessageDto>(raw) ?: return null
+        return when (dto.type) {
+            "exam.status" -> LiveServerEvent.ExamStatusChanged(
+                status = parseExamStatus(dto.status.orEmpty()),
+                studentDeadlineMs = dto.studentDeadlineMs ?: activeDeadlineMs,
+                serverTimeMs = dto.serverTimeMs ?: System.currentTimeMillis(),
+            )
+            "time.sync" -> dto.serverTimeMs?.let { LiveServerEvent.TimeSync(it) }
+            "session.revoked" -> LiveServerEvent.SessionRevoked(
+                reason = runCatching { SessionRevokeReason.valueOf(dto.reason.orEmpty()) }
+                    .getOrDefault(SessionRevokeReason.EXPIRED_OR_UNKNOWN)
+            )
+            else -> null
+        }
+    }
+
+    private fun fetchSessionStateRaw(
+        client: OkHttpClient,
+        endpoint: ExamServerEndpoint,
+        sessionToken: String,
+    ): Result<SessionStateDto> {
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/session/state")
+            .header("Authorization", "Bearer $sessionToken")
+            .get()
+            .build()
+
+        return try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.code == 401) {
+                    return Result.failure(SessionExpiredException())
+                }
+                if (!response.isSuccessful) {
+                    return Result.failure(IOException("HTTP ${response.code}"))
+                }
+                val dto = JsonSerialization.fromJson<SessionStateDto>(body)
+                    ?: return Result.failure(IOException("Invalid session state JSON"))
+                latestSessionState = dto
+                Result.success(dto)
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
+    private fun toOpenApiPayloadMap(event: AnswerEvent): Map<String, Any?> {
+        val parsed = JsonSerialization.fromJson<AnswerPayload>(event.payloadJson)
+            ?: AnswerPayload(isCleared = true)
+        val qType = event.questionType ?: questionTypesById[event.questionId] ?: inferQuestionType(parsed)
+        return buildMap {
+            put("type", qType.name)
+            if (parsed.isCleared || parsed.isEmpty()) {
+                put("cleared", true)
+            } else {
+                when (qType) {
+                    QuestionType.SINGLE_CHOICE -> parsed.selectedOptionId?.let { put("selected", it) }
+                    QuestionType.MULTIPLE_SELECT -> put("selected", parsed.selectedOptionIds)
+                    QuestionType.TRUE_FALSE -> parsed.booleanAnswer?.let { put("value", it) }
+                    QuestionType.SHORT_ANSWER -> parsed.textAnswer?.let { put("text", it) }
+                }
+            }
+        }
+    }
+
+    private fun inferQuestionType(payload: AnswerPayload): QuestionType = when {
+        payload.selectedOptionId != null -> QuestionType.SINGLE_CHOICE
+        payload.selectedOptionIds.isNotEmpty() -> QuestionType.MULTIPLE_SELECT
+        payload.booleanAnswer != null -> QuestionType.TRUE_FALSE
+        else -> QuestionType.SHORT_ANSWER
+    }
+
+    private fun parseExamStatus(raw: String): ExamStatus =
+        runCatching { ExamStatus.valueOf(raw) }.getOrDefault(ExamStatus.ACTIVE)
+}

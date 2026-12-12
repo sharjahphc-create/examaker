@@ -407,10 +407,12 @@ class FakeExamServer(
             val answeredCount = latestByQuestion.values.count { !it.second.isEmpty() }
             val receiptId = "RCPT-${UUID.randomUUID().toString().take(8).uppercase()}"
             val submissionId = "SUB-${UUID.randomUUID().toString().take(8).uppercase()}"
-            val canonicalAnswers = latestByQuestion.entries
-                .sortedBy { it.key }
-                .joinToString(";") { "${it.key}=${JsonSerialization.toJson(it.value.second)}" }
-            val answersSha256 = sha256Hex(canonicalAnswers)
+            val questionTypeLookup = sampleQuestions.associate { it.id to it.type }
+            val typedAnswers = latestByQuestion.mapNotNull { (qId, seqAndPayload) ->
+                val qType = questionTypeLookup[qId] ?: return@mapNotNull null
+                qId to (qType to seqAndPayload.second)
+            }.toMap()
+            val answersSha256 = com.example.core.model.CanonicalAnswerHash.computeAnswersSha256Hex(typedAnswers)
 
             // Fixed canonical receipt payload per DECISIONS.md Q11 (simulator unsigned stub)
             val receiptBody = listOf(

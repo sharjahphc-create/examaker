@@ -1,21 +1,26 @@
 package com.example.core.data
 
+import com.example.core.model.AnswerAckStatus
 import com.example.core.model.AnswerEvent
 import com.example.core.model.AnswerPayload
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
 import com.example.core.model.JsonSerialization
+import com.example.core.model.LiveServerEvent
 import com.example.core.model.ObservableEvent
 import com.example.core.model.ObservableEventType
+import com.example.core.model.QuestionType
 import com.example.core.model.SaveState
 import com.example.core.model.SavedReceiptRecord
 import com.example.core.model.ServerConnectionResult
+import com.example.core.model.SessionExpiredException
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
 import com.example.core.network.ExamServerApi
+import com.example.core.network.RoutingExamServerApi
 import com.example.core.security.CryptoUnavailableException
 import com.example.core.security.PayloadCrypto
 import com.example.core.security.SafeLogger
@@ -26,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,8 +59,8 @@ data class SyncStatusSnapshot(
 
 /**
  * Coordinates local-first Room persistence, ordered answer event queueing,
- * idempotent retries with jittered backoff, heartbeat/resync, submission state machine,
- * fail-closed Keystore encryption, and post-submission cleanup.
+ * OpenAPI batch sync with idempotent retries and jittered backoff, heartbeat/WSS resync,
+ * submission state machine, fail-closed Keystore encryption, and post-submission cleanup.
  */
 class ExamRepository(
     private val dao: ExamDao,
@@ -77,12 +83,18 @@ class ExamRepository(
     private var cachedNextSeq: Long = 1L
     private var consecutiveFailures: Int = 0
 
+    @Volatile
+    private var questionTypesById: Map<String, QuestionType> = emptyMap()
+
     private val _isConnected = MutableStateFlow(true)
     private val _isSyncing = MutableStateFlow(false)
     private val _submissionState = MutableStateFlow(PersistedSubmissionState.NOT_SUBMITTED)
     private val _lastErrorCode = MutableStateFlow<String?>(null)
     private val _confirmedReceipt = MutableStateFlow<SubmissionReceipt?>(null)
     val confirmedReceipt: StateFlow<SubmissionReceipt?> = _confirmedReceipt.asStateFlow()
+
+    private val _sessionExpired = MutableStateFlow(false)
+    val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
 
     val answersFlow: Flow<Map<String, Pair<AnswerPayload, SaveState>>> =
         dao.observeAnswers().map { entities ->
@@ -155,7 +167,12 @@ class ExamRepository(
         loginMatch: StudentLoginResult.RosterMatch,
         confirmed: Boolean,
     ): Result<ExamPackage?> {
-        val acked = serverApi.confirmIdentity(loginMatch.sessionToken, confirmed)
+        val acked = try {
+            serverApi.confirmIdentity(loginMatch.sessionToken, confirmed)
+        } catch (e: SessionExpiredException) {
+            _sessionExpired.value = true
+            return Result.failure(e)
+        }
         if (!acked) {
             return Result.failure(IllegalStateException("ERR-NET-CONFIRM"))
         }
@@ -171,7 +188,10 @@ class ExamRepository(
         }
 
         val examResult = serverApi.fetchExam(loginMatch.sessionToken)
-        val exam = examResult.getOrElse { return Result.failure(it) }
+        val exam = examResult.getOrElse {
+            if (it is SessionExpiredException) _sessionExpired.value = true
+            return Result.failure(it)
+        }
 
         val encryptedToken: String
         val encryptedExam: String
@@ -182,10 +202,19 @@ class ExamRepository(
             return Result.failure(e)
         }
 
-        cachedSessionToken = loginMatch.sessionToken
-        sequenceMutex.withLock {
-            cachedNextSeq = 1L
+        val existingSession = dao.getSession()
+        val preservedSeq = if (existingSession?.examId == exam.examId) {
+            existingSession.nextSequenceNumber
+        } else {
+            1L
         }
+
+        cachedSessionToken = loginMatch.sessionToken
+        questionTypesById = exam.questions.associate { it.id to it.type }
+        sequenceMutex.withLock {
+            cachedNextSeq = preservedSeq
+        }
+        _sessionExpired.value = false
         _submissionState.value = PersistedSubmissionState.NOT_SUBMITTED
         _confirmedReceipt.value = null
         _isConnected.value = true
@@ -214,8 +243,8 @@ class ExamRepository(
                 extensionMinutes = exam.extensionMinutes,
                 examStatus = exam.examStatus.name,
                 submissionState = PersistedSubmissionState.NOT_SUBMITTED.name,
-                idempotencyKey = null,
-                nextSequenceNumber = 1L,
+                idempotencyKey = existingSession?.idempotencyKey,
+                nextSequenceNumber = preservedSeq,
                 identityConfirmed = true,
             )
         )
@@ -245,6 +274,7 @@ class ExamRepository(
         } ?: return Result.success(null)
 
         cachedSessionToken = token
+        questionTypesById = exam.questions.associate { it.id to it.type }
         sequenceMutex.withLock {
             cachedNextSeq = session.nextSequenceNumber
         }
@@ -252,6 +282,18 @@ class ExamRepository(
             PersistedSubmissionState.valueOf(session.submissionState)
         }.getOrDefault(PersistedSubmissionState.NOT_SUBMITTED)
         _submissionState.value = persistedSub
+
+        if (serverApi is RoutingExamServerApi) {
+            val answeredCount = countNonEmptyLocalAnswers()
+            serverApi.configureRestoredSession(
+                endpoint = endpoint,
+                studentId = session.studentId,
+                studentName = session.studentName,
+                exam = exam,
+                lastKnownSequence = (session.nextSequenceNumber - 1L).coerceAtLeast(0L),
+                answeredCount = answeredCount,
+            )
+        }
 
         serverClock.restoreFromPersistence(
             serverTimeAtSyncMs = session.serverTimeAtSyncMs,
@@ -323,6 +365,9 @@ class ExamRepository(
             lastAttemptMs = 0L,
         )
         dao.saveAnswerAndEnqueueEvent(answerEntity, queuedEntity, seq + 1L)
+        if (serverApi is RoutingExamServerApi) {
+            serverApi.updateAnswerSummary(seq, countNonEmptyLocalAnswers())
+        }
 
         return Result.success(
             AnswerEvent(
@@ -334,6 +379,7 @@ class ExamRepository(
                 sequenceNumber = seq,
                 clientTimestampMs = now,
                 schemaVersion = AnswerEvent.CURRENT_SCHEMA_VERSION,
+                questionType = questionTypesById[questionId],
             )
         )
     }
@@ -367,13 +413,15 @@ class ExamRepository(
 
         _isSyncing.value = true
         try {
+            val eventsToSend = mutableListOf<Pair<QueuedEventEntity, AnswerEvent>>()
+            val attemptMs = timeProviderMs()
+
             for (entity in pending) {
                 val payloadJson = runCatching { crypto.decrypt(entity.encryptedPayload) }.getOrNull()
                 if (payloadJson == null) {
                     SafeLogger.warn("Unable to decrypt queued answer event")
                     continue
                 }
-                val attemptMs = timeProviderMs()
                 dao.updateEventStatus(
                     eventId = entity.eventId,
                     status = QueuedEventStatus.IN_FLIGHT.name,
@@ -385,38 +433,104 @@ class ExamRepository(
                     saveState = SaveState.SYNCING.name,
                     maxSeq = entity.sequenceNumber,
                 )
-
-                val event = AnswerEvent(
-                    eventId = entity.eventId,
-                    examId = entity.examId,
-                    sessionId = entity.sessionId,
-                    questionId = entity.questionId,
-                    payloadJson = payloadJson,
-                    sequenceNumber = entity.sequenceNumber,
-                    clientTimestampMs = entity.clientTimestampMs,
-                    schemaVersion = entity.schemaVersion,
-                )
-
-                val result = serverApi.submitAnswerEvent(token, event)
-                if (result.isSuccess) {
-                    consecutiveFailures = 0
-                    _isConnected.value = true
-                    _lastErrorCode.value = null
-                    dao.updateEventStatus(
+                eventsToSend.add(
+                    entity to AnswerEvent(
                         eventId = entity.eventId,
-                        status = QueuedEventStatus.ACKNOWLEDGED.name,
-                        retryCount = entity.retryCount,
-                        attemptMs = attemptMs,
-                    )
-                    dao.updateAnswerSaveState(
+                        examId = entity.examId,
+                        sessionId = entity.sessionId,
                         questionId = entity.questionId,
-                        saveState = SaveState.SAVED_ON_SERVER.name,
-                        maxSeq = entity.sequenceNumber,
+                        payloadJson = payloadJson,
+                        sequenceNumber = entity.sequenceNumber,
+                        clientTimestampMs = entity.clientTimestampMs,
+                        schemaVersion = entity.schemaVersion,
+                        questionType = questionTypesById[entity.questionId],
                     )
+                )
+            }
+
+            if (eventsToSend.isEmpty()) return@withLock true
+
+            val result = serverApi.submitAnswerBatch(token, eventsToSend.map { it.second })
+            if (result.isSuccess) {
+                val ackById = result.getOrThrow().associateBy { it.eventId }
+                var sawSequenceGap = false
+                var sawError = false
+
+                for ((entity, _) in eventsToSend) {
+                    val ack = ackById[entity.eventId]
+                    when (ack?.status) {
+                        AnswerAckStatus.ACCEPTED, AnswerAckStatus.DUPLICATE -> {
+                            dao.updateEventStatus(
+                                eventId = entity.eventId,
+                                status = QueuedEventStatus.ACKNOWLEDGED.name,
+                                retryCount = entity.retryCount,
+                                attemptMs = attemptMs,
+                            )
+                            dao.updateAnswerSaveState(
+                                questionId = entity.questionId,
+                                saveState = SaveState.SAVED_ON_SERVER.name,
+                                maxSeq = entity.sequenceNumber,
+                            )
+                        }
+                        AnswerAckStatus.SEQUENCE_GAP -> {
+                            sawSequenceGap = true
+                            dao.updateEventStatus(
+                                eventId = entity.eventId,
+                                status = QueuedEventStatus.PENDING.name,
+                                retryCount = entity.retryCount + 1,
+                                attemptMs = attemptMs,
+                            )
+                            dao.updateAnswerSaveState(
+                                questionId = entity.questionId,
+                                saveState = SaveState.SAVED_ON_DEVICE.name,
+                                maxSeq = entity.sequenceNumber,
+                            )
+                        }
+                        AnswerAckStatus.REJECTED, AnswerAckStatus.LATE_REJECTED -> {
+                            sawError = true
+                            _lastErrorCode.value = "ERR-SYNC-${ack.status.name}"
+                            dao.updateEventStatus(
+                                eventId = entity.eventId,
+                                status = QueuedEventStatus.ACKNOWLEDGED.name,
+                                retryCount = entity.retryCount,
+                                attemptMs = attemptMs,
+                            )
+                        }
+                        null -> {
+                            sawError = true
+                            dao.updateEventStatus(
+                                eventId = entity.eventId,
+                                status = QueuedEventStatus.PENDING.name,
+                                retryCount = entity.retryCount + 1,
+                                attemptMs = attemptMs,
+                            )
+                        }
+                    }
+                }
+
+                consecutiveFailures = 0
+                _isConnected.value = true
+                if (!sawError && !sawSequenceGap) {
+                    _lastErrorCode.value = null
+                }
+                if (sawSequenceGap) {
+                    resyncAfterReconnect(flushPendingAfter = false)
+                    return@withLock false
+                }
+                !sawError
+            } else {
+                val err = result.exceptionOrNull()
+                if (err is SessionExpiredException) {
+                    _sessionExpired.value = true
+                }
+                consecutiveFailures += 1
+                _isConnected.value = false
+                _lastErrorCode.value = if (err is SessionExpiredException) {
+                    err.supportCode
                 } else {
-                    consecutiveFailures += 1
-                    _isConnected.value = false
-                    _lastErrorCode.value = "ERR-SYNC-OFFLINE"
+                    "ERR-SYNC-OFFLINE"
+                }
+                for ((entity, _) in eventsToSend) {
                     dao.updateEventStatus(
                         eventId = entity.eventId,
                         status = QueuedEventStatus.PENDING.name,
@@ -428,10 +542,9 @@ class ExamRepository(
                         saveState = SaveState.NOT_CONNECTED.name,
                         maxSeq = entity.sequenceNumber,
                     )
-                    return@withLock false
                 }
+                false
             }
-            true
         } finally {
             _isSyncing.value = false
         }
@@ -466,16 +579,42 @@ class ExamRepository(
                 Result.success(snapshot)
             },
             onFailure = { err ->
+                if (err is SessionExpiredException) {
+                    _sessionExpired.value = true
+                }
                 consecutiveFailures += 1
                 _isConnected.value = false
-                _lastErrorCode.value = "ERR-HB-OFFLINE"
+                _lastErrorCode.value = if (err is SessionExpiredException) err.supportCode else "ERR-HB-OFFLINE"
                 dao.replaceAnswerSaveState(SaveState.SAVED_ON_DEVICE.name, SaveState.NOT_CONNECTED.name)
                 Result.failure(err)
             },
         )
     }
 
-    suspend fun resyncAfterReconnect(): Result<ExamClockSnapshot> {
+    suspend fun applyLiveTimingUpdate(
+        serverTimeMs: Long,
+        deadlineEpochMs: Long,
+        examStatus: ExamStatus,
+    ): ExamClockSnapshot {
+        val currentExt = serverClock.currentSnapshot().extensionMinutes
+        val snapshot = serverClock.syncFromServer(
+            serverTimeMs = serverTimeMs,
+            deadlineEpochMs = deadlineEpochMs,
+            extensionMinutes = currentExt,
+            examStatus = examStatus,
+        )
+        dao.updateTiming(
+            serverTimeAtSyncMs = snapshot.serverNowMs,
+            elapsedAtSyncMs = serverClock.currentAnchorElapsedMs(),
+            serverOffsetMs = snapshot.serverOffsetMs,
+            deadlineEpochMs = deadlineEpochMs,
+            extensionMinutes = currentExt,
+            examStatus = examStatus.name,
+        )
+        return snapshot
+    }
+
+    suspend fun resyncAfterReconnect(flushPendingAfter: Boolean = true): Result<ExamClockSnapshot> {
         val token = cachedSessionToken ?: return Result.failure(IllegalStateException("No active session"))
         val lastSeq = sequenceMutex.withLock { cachedNextSeq - 1L }
         val resync = serverApi.resyncState(token, lastSeq)
@@ -484,7 +623,9 @@ class ExamRepository(
                 val unacked = dao.getUnacknowledgedEvents()
                 val now = timeProviderMs()
                 for (event in unacked) {
-                    if (event.eventId in response.acknowledgedEventIds) {
+                    val ackedById = event.eventId in response.acknowledgedEventIds
+                    val ackedBySeq = event.sequenceNumber <= response.highestSequenceAcked
+                    if (ackedById || ackedBySeq) {
                         dao.updateEventStatus(
                             eventId = event.eventId,
                             status = QueuedEventStatus.ACKNOWLEDGED.name,
@@ -513,10 +654,23 @@ class ExamRepository(
                     examStatus = response.heartbeat.examStatus.name,
                 )
                 _isConnected.value = true
-                flushQueue()
+
+                if (response.submission is SubmissionResult.Confirmed) {
+                    val confirmed = response.submission
+                    _confirmedReceipt.value = confirmed.receipt
+                    _submissionState.value = PersistedSubmissionState.SUBMITTED
+                    persistReceiptSafely(confirmed.receipt)
+                    dao.wipeExamDataAfterSubmission()
+                    cachedSessionToken = null
+                } else if (flushPendingAfter) {
+                    flushQueue()
+                }
                 Result.success(snapshot)
             },
             onFailure = { err ->
+                if (err is SessionExpiredException) {
+                    _sessionExpired.value = true
+                }
                 _isConnected.value = false
                 Result.failure(err)
             },
@@ -525,8 +679,9 @@ class ExamRepository(
 
     /**
      * Submits the exam using a durable idempotencyKey.
-     * Transitions to [PersistedSubmissionState.SUBMISSION_PENDING] on any network drop,
-     * never [PersistedSubmissionState.SUBMITTED] until a signed receipt arrives.
+     * Transitions to [PersistedSubmissionState.SUBMISSION_PENDING] on any network drop
+     * or signature verification failure, never [PersistedSubmissionState.SUBMITTED]
+     * until a verified receipt arrives.
      * Deletes all exam questions, answers, and queue rows immediately on confirmation,
      * retaining only the encrypted receipt for up to 7 days (DECISIONS.md Q12).
      */
@@ -565,9 +720,7 @@ class ExamRepository(
             is SubmissionResult.Confirmed -> {
                 _confirmedReceipt.value = result.receipt
                 _submissionState.value = PersistedSubmissionState.SUBMITTED
-                // Persist ONLY the encrypted receipt (no questions/answers) for Q12 retention
                 persistReceiptSafely(result.receipt)
-                // Delete exam questions, answers, queue, and session credentials immediately
                 dao.wipeExamDataAfterSubmission()
                 cachedSessionToken = null
             }
@@ -578,13 +731,50 @@ class ExamRepository(
                 dao.updateSubmissionState(PersistedSubmissionState.SUBMISSION_PENDING.name, idempotencyKey)
             }
 
+            is SubmissionResult.VerificationFailed -> {
+                _submissionState.value = PersistedSubmissionState.SUBMISSION_PENDING
+                dao.updateSubmissionState(PersistedSubmissionState.SUBMISSION_PENDING.name, idempotencyKey)
+            }
+
             is SubmissionResult.ServerRejected -> {
+                if (result.supportCode == "ERR-AUTH-EXPIRED") {
+                    _sessionExpired.value = true
+                }
                 _submissionState.value = PersistedSubmissionState.SUBMISSION_PENDING
                 dao.updateSubmissionState(PersistedSubmissionState.SUBMISSION_PENDING.name, idempotencyKey)
             }
         }
         result
     }
+
+    fun observeLiveEvents(): Flow<LiveServerEvent> {
+        val token = cachedSessionToken ?: return emptyFlow()
+        return serverApi.observeLiveEvents(token)
+    }
+
+    suspend fun fetchAssetBytes(assetId: String): Result<ByteArray> {
+        val token = cachedSessionToken ?: return Result.failure(IllegalStateException("No active session"))
+        return serverApi.fetchAssetBytes(token, assetId)
+    }
+
+    suspend fun clearExpiredSessionTokenOnly() {
+        cachedSessionToken = null
+        _sessionExpired.value = false
+        val session = dao.getSession() ?: return
+        dao.upsertSession(
+            session.copy(
+                encryptedSessionToken = "",
+                identityConfirmed = false,
+            )
+        )
+    }
+
+    private suspend fun countNonEmptyLocalAnswers(): Int =
+        dao.getAnswersSnapshot().count { entity ->
+            val json = runCatching { crypto.decrypt(entity.encryptedPayload) }.getOrNull() ?: return@count false
+            val payload = JsonSerialization.fromJson<AnswerPayload>(json) ?: return@count false
+            !payload.isEmpty()
+        }
 
     private suspend fun persistReceiptSafely(receipt: SubmissionReceipt) {
         val now = timeProviderMs()

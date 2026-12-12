@@ -80,11 +80,13 @@ fun LoginScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onOpenSimulator) {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = stringResource(R.string.cd_simulator_settings),
-                        )
+                    if (state.useSimulator) {
+                        IconButton(onClick = onOpenSimulator) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = stringResource(R.string.cd_simulator_settings),
+                            )
+                        }
                     }
                 },
             )
@@ -250,24 +252,26 @@ fun LoginScreen(
                     }
                 }
 
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                if (state.useSimulator) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
                     ) {
-                        Text(
-                            text = "FakeExamServer demo roster",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        Text(
-                            text = "S1001 / PIN 1234 (Sara Ahmed)\nS1002 / PIN 5678 (Omar Khaled)",
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "FakeExamServer demo roster",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = "S1001 / PIN 1234 (Sara Ahmed)\nS1002 / PIN 5678 (Omar Khaled)",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

@@ -41,7 +41,10 @@
     <string name="join_verification_weaker_warning">Typed-address verification is weaker than scanning the QR code. High-security exams require the QR code.</string>
     <string name="join_verification_confirm">Code matches</string>
     <string name="join_verification_mismatch">Code does not match</string>
-    <string name="join_pinning_todo_note">Certificate pinning interface active (Milestone 1 stub verifier — real TLS SPKI pinning in Milestone 2).</string>
+    <string name="join_pinning_todo_note">TLS 1.2+ SPKI certificate pinning active over classroom HTTPS/WSS.</string>
+    <string name="join_pinning_simulator_note">Offline simulator mode (FakeExamServer — no network connection used).</string>
+    <string name="join_mode_live_server">Classroom server (HTTPS)</string>
+    <string name="join_mode_simulator">Offline simulator</string>
 
     <!-- My Receipts -->
     <string name="my_receipts_button">My receipts (%1$d)</string>
@@ -57,6 +60,7 @@
     <string name="error_invalid_qr">That QR code is not a valid ExamMaker server link. Ask your teacher or type the server address manually.</string>
     <string name="error_network_unreachable">Could not reach the exam server on the local network. Check that you are on the classroom Wi-Fi and verify the server address and port.</string>
     <string name="error_invalid_input">Enter a valid server address, port (1–65535), and join code.</string>
+    <string name="error_rate_limited">Too many attempts right now. Wait a few seconds and try again.</string>
 
     <!-- Login & Confirm Identity -->
     <string name="login_headline">Student sign in</string>
@@ -67,6 +71,8 @@
     <string name="login_signing_in">Checking roster…</string>
     <string name="login_invalid_credentials">Student ID or PIN was not recognized. Check your details or ask your teacher.</string>
     <string name="login_account_locked">Please ask your teacher for help.</string>
+    <string name="login_session_exists">You already have an active session on another device. Ask your teacher to approve replacing it.</string>
+    <string name="login_session_expired">Your session expired or was reset by your teacher. Sign in again with your PIN.</string>
     <string name="login_empty_fields">Enter both your Student ID and PIN.</string>
     <string name="confirm_identity_question">Hi %1$s, is this you?</string>
     <string name="confirm_identity_detail">Student ID: %1$s</string>
@@ -78,10 +84,13 @@
     <!-- Exam Screen -->
     <string name="exam_practice_badge">Practice mode</string>
     <string name="exam_time_remaining">Time left</string>
+    <string name="exam_status_not_started">Waiting to start</string>
     <string name="exam_status_active">Active</string>
     <string name="exam_status_paused">Paused by teacher</string>
     <string name="exam_status_extended">Time extended (+%1$d min)</string>
     <string name="exam_status_ended">Ended by server</string>
+    <string name="exam_not_started_banner">Waiting for your teacher to start the exam…</string>
+    <string name="exam_instructions_title">Exam instructions</string>
     <string name="exam_question_progress">Question %1$d of %2$d</string>
     <string name="exam_previous">Previous</string>
     <string name="exam_next">Next</string>

@@ -8,6 +8,7 @@ enum class QuestionType {
 }
 
 enum class ExamStatus {
+    NOT_STARTED,
     ACTIVE,
     PAUSED,
     ENDED,
@@ -26,14 +27,31 @@ enum class SaveState {
 enum class ObservableEventType {
     APP_BACKGROUNDED,
     APP_FOREGROUNDED,
-    WINDOW_FOCUS_LOST,
     SCREEN_PROTECTION_UNAVAILABLE,
+    LOW_BATTERY,
+    LOW_STORAGE,
 }
 
 enum class ReceiptVerificationStatus {
     UNVERIFIED_SIMULATOR,
     VERIFIED_ED25519,
     VERIFICATION_FAILED,
+}
+
+enum class AnswerAckStatus {
+    ACCEPTED,
+    DUPLICATE,
+    SEQUENCE_GAP,
+    REJECTED,
+    LATE_REJECTED,
+}
+
+enum class SessionRevokeReason {
+    TEACHER_RESET,
+    REPLACED,
+    EXAM_ENDED,
+    NOT_ME,
+    EXPIRED_OR_UNKNOWN,
 }
 
 data class ExamServerEndpoint(
@@ -44,6 +62,7 @@ data class ExamServerEndpoint(
     val joinedViaQr: Boolean = false,
     val qrVersion: Int = 1,
     val receiptPublicKeyBase64Url: String? = null,
+    val useSimulator: Boolean = false,
 )
 
 sealed interface ServerConnectionResult {
@@ -56,10 +75,12 @@ sealed interface ServerConnectionResult {
         val isPracticeMode: Boolean,
         val requiresVerificationConfirmation: Boolean,
         val receiptPublicKeyBase64Url: String? = null,
+        val capturedSpkiFingerprintHex: String? = null,
     ) : ServerConnectionResult
 
     data class VersionIncompatible(val supportCode: String) : ServerConnectionResult
     data class CertificateMismatch(val supportCode: String) : ServerConnectionResult
+    data class RateLimited(val supportCode: String, val retryAfterMs: Long? = null) : ServerConnectionResult
     data class NetworkError(val supportCode: String, val detail: String) : ServerConnectionResult
 }
 
@@ -70,16 +91,24 @@ sealed interface StudentLoginResult {
         val sessionToken: String,
         val sessionId: String,
         val examId: String,
+        val examTitle: String = "",
+        val serverTimeMs: Long = 0L,
+        val tokenExpiresAtMs: Long? = null,
+        val receiptPublicKeyBase64Url: String? = null,
     ) : StudentLoginResult
 
     data class InvalidCredentials(val supportCode: String) : StudentLoginResult
     data class AccountLocked(val supportCode: String) : StudentLoginResult
-    data class NetworkError(val supportCode: String) : StudentLoginResult
+    data class SessionExists(val supportCode: String) : StudentLoginResult
+    data class VersionIncompatible(val supportCode: String) : StudentLoginResult
+    data class RateLimited(val supportCode: String, val retryAfterMs: Long? = null) : StudentLoginResult
+    data class NetworkError(val supportCode: String, val detail: String = "") : StudentLoginResult
 }
 
 data class QuestionOption(
     val id: String,
     val label: String,
+    val assetId: String? = null,
 )
 
 data class Question(
@@ -87,6 +116,7 @@ data class Question(
     val prompt: String,
     val type: QuestionType,
     val options: List<QuestionOption> = emptyList(),
+    val assetIds: List<String> = emptyList(),
 )
 
 data class ExamPackage(
@@ -99,6 +129,8 @@ data class ExamPackage(
     val deadlineEpochMs: Long,
     val extensionMinutes: Int,
     val examStatus: ExamStatus,
+    val instructions: String? = null,
+    val receiptPublicKeyBase64Url: String? = null,
 )
 
 data class AnswerPayload(
@@ -126,6 +158,7 @@ data class AnswerEvent(
     val sequenceNumber: Long,
     val clientTimestampMs: Long,
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val questionType: QuestionType? = null,
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -138,6 +171,9 @@ data class AnswerAck(
     val sequenceNumber: Long,
     val serverTimeMs: Long,
     val duplicate: Boolean,
+    val status: AnswerAckStatus = if (duplicate) AnswerAckStatus.DUPLICATE else AnswerAckStatus.ACCEPTED,
+    val expectedSequence: Long? = null,
+    val reason: String? = null,
 )
 
 data class HeartbeatResponse(
@@ -151,6 +187,7 @@ data class ResyncResponse(
     val acknowledgedEventIds: Set<String>,
     val highestSequenceAcked: Long,
     val heartbeat: HeartbeatResponse,
+    val submission: SubmissionResult? = null,
 )
 
 data class SubmissionRequest(
@@ -189,6 +226,7 @@ data class SavedReceiptRecord(
 sealed interface SubmissionResult {
     data class Confirmed(val receipt: SubmissionReceipt) : SubmissionResult
     data class PendingConnection(val supportCode: String) : SubmissionResult
+    data class VerificationFailed(val supportCode: String, val message: String) : SubmissionResult
     data class ServerRejected(val supportCode: String, val message: String) : SubmissionResult
 }
 
@@ -196,8 +234,30 @@ data class ObservableEvent(
     val eventId: String,
     val type: ObservableEventType,
     val clientTimestampMs: Long,
+    val durationMs: Long? = null,
     val detail: String? = null,
 )
+
+sealed interface LiveServerEvent {
+    data class ExamStatusChanged(
+        val status: ExamStatus,
+        val studentDeadlineMs: Long,
+        val serverTimeMs: Long,
+    ) : LiveServerEvent
+
+    data class TimeSync(
+        val serverTimeMs: Long,
+    ) : LiveServerEvent
+
+    data class SessionRevoked(
+        val reason: SessionRevokeReason,
+    ) : LiveServerEvent
+}
+
+class SessionExpiredException(
+    val supportCode: String = "ERR-AUTH-EXPIRED",
+    message: String = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
+) : IllegalStateException(message)
 
 data class ClientError(
     val title: String,

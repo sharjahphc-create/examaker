@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                     ExamRoute.JOIN -> {
                         JoinScreen(
                             state = uiState,
+                            onToggleSimulatorMode = viewModel::setSimulatorMode,
                             onOpenSimulator = { showSimulatorDialog = true },
                             onOpenNotice = viewModel::openNoticeDialog,
                             onAcknowledgeNotice = viewModel::acknowledgeNotice,

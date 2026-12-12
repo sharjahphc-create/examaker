@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
@@ -58,6 +62,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -258,14 +265,16 @@ fun ExamScreen(
                         onClick = onOpenSyncDetails,
                         modifier = Modifier.testTag("save_state_badge"),
                     )
-                    IconButton(
-                        onClick = onOpenSimulator,
-                        modifier = Modifier.testTag("exam_simulator_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = stringResource(R.string.cd_simulator_settings),
-                        )
+                    if (state.useSimulator) {
+                        IconButton(
+                            onClick = onOpenSimulator,
+                            modifier = Modifier.testTag("exam_simulator_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = stringResource(R.string.cd_simulator_settings),
+                            )
+                        }
                     }
                 },
             )
@@ -311,6 +320,7 @@ fun ExamScreen(
                     } else {
                         Button(
                             onClick = onOpenReview,
+                            enabled = state.clock.examStatus != ExamStatus.NOT_STARTED,
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("review_submit_button"),
@@ -378,6 +388,34 @@ fun ExamScreen(
                     return@Column
                 }
 
+                // Waiting for teacher start banner (OpenAPI ExamStatus.NOT_STARTED)
+                if (state.clock.examStatus == ExamStatus.NOT_STARTED) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.HourglassEmpty,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.exam_not_started_banner),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+
                 // Server-ended banner (DECISIONS.md Q10: editing locked, auto-confirming submission)
                 if (state.clock.examStatus == ExamStatus.ENDED) {
                     Card(
@@ -420,6 +458,30 @@ fun ExamScreen(
                     ErrorBannerCard(error = err, onDismiss = onDismissError)
                 }
 
+                if (!exam.instructions.isNullOrBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.exam_instructions_title),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                            Text(
+                                text = exam.instructions,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+
                 // Question Navigator Strip
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -459,6 +521,7 @@ fun ExamScreen(
                     totalQuestions = exam.questions.size,
                     savedAnswer = currentSaved?.first,
                     questionSaveState = currentSaved?.second,
+                    loadedAssets = state.loadedAssets,
                     enabled = state.clock.examStatus == ExamStatus.ACTIVE,
                     onDiscreteAnswer = { payload -> onDiscreteAnswer(currentQuestion.id, payload) },
                     onShortAnswerChanged = { text -> onShortAnswerChanged(currentQuestion.id, text) },
@@ -472,6 +535,7 @@ fun ExamScreen(
                 ) {
                     FilledTonalButton(
                         onClick = onOpenReview,
+                        enabled = state.clock.examStatus != ExamStatus.NOT_STARTED,
                         modifier = Modifier.testTag("quick_review_button"),
                     ) {
                         Text(stringResource(R.string.exam_review_submit))
@@ -508,10 +572,10 @@ private fun ExamClockHeader(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = if (examStatus == ExamStatus.PAUSED) {
-                            Icons.Filled.PauseCircle
-                        } else {
-                            Icons.Filled.Schedule
+                        imageVector = when (examStatus) {
+                            ExamStatus.PAUSED -> Icons.Filled.PauseCircle
+                            ExamStatus.NOT_STARTED -> Icons.Filled.HourglassEmpty
+                            else -> Icons.Filled.Schedule
                         },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
@@ -539,6 +603,7 @@ private fun ExamClockHeader(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     val statusLabel = when (examStatus) {
+                        ExamStatus.NOT_STARTED -> stringResource(R.string.exam_status_not_started)
                         ExamStatus.ACTIVE -> if (extensionMinutes > 0) {
                             stringResource(R.string.exam_status_extended, extensionMinutes)
                         } else {
@@ -619,6 +684,7 @@ private fun QuestionCard(
     totalQuestions: Int,
     savedAnswer: AnswerPayload?,
     questionSaveState: SaveState?,
+    loadedAssets: Map<String, ByteArray>,
     enabled: Boolean,
     onDiscreteAnswer: (AnswerPayload) -> Unit,
     onShortAnswerChanged: (String) -> Unit,
@@ -666,6 +732,18 @@ private fun QuestionCard(
                 style = MaterialTheme.typography.titleMedium,
             )
 
+            question.assetIds.forEachIndexed { idx, assetId ->
+                loadedAssets[assetId]?.let { bytes ->
+                    ExamAssetImage(
+                        bytes = bytes,
+                        contentDescription = "${question.prompt} (${idx + 1})",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp),
+                    )
+                }
+            }
+
             when (question.type) {
                 QuestionType.SINGLE_CHOICE -> {
                     val selectedId = savedAnswer?.selectedOptionId
@@ -687,7 +765,20 @@ private fun QuestionCard(
                                     enabled = enabled,
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(text = option.label, style = MaterialTheme.typography.bodyLarge)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(text = option.label, style = MaterialTheme.typography.bodyLarge)
+                                    option.assetId?.let { optAssetId ->
+                                        loadedAssets[optAssetId]?.let { bytes ->
+                                            ExamAssetImage(
+                                                bytes = bytes,
+                                                contentDescription = option.label,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 140.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -718,7 +809,20 @@ private fun QuestionCard(
                                     enabled = enabled,
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(text = option.label, style = MaterialTheme.typography.bodyLarge)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(text = option.label, style = MaterialTheme.typography.bodyLarge)
+                                    option.assetId?.let { optAssetId ->
+                                        loadedAssets[optAssetId]?.let { bytes ->
+                                            ExamAssetImage(
+                                                bytes = bytes,
+                                                contentDescription = option.label,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 140.dp),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -808,6 +912,25 @@ private fun QuestionCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ExamAssetImage(
+    bytes: ByteArray,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+) {
+    val bitmap = remember(bytes) {
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = modifier.clip(MaterialTheme.shapes.small),
+        )
     }
 }
 

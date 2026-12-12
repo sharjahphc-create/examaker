@@ -4,7 +4,7 @@
 **Project:** ExamMaker\
 **Companion to:** `handover.md` (Revision 2), which remains the source of
 truth for shared architecture, security, and API behavior\
-**Status:** In progress — Part A Milestone 1 + `DECISIONS.md` pre-Milestone 2 prep implemented against `FakeExamServer` (20/20 unit & Room Robolectric tests passing; not yet physical-device tested or connected to real host)\
+**Status:** In progress — Part A Milestone 2 OpenAPI `0.1.0-draft` HTTPS/WSS client, TLS SPKI pinning, and Ed25519 receipt verification implemented alongside `FakeExamServer` (25/25 pure JVM unit tests passing; Robolectric requires online CI Maven; not yet tested against live host or physical hardware)\
 **Delivery order:** Student client alongside the Windows host; Android
 host after the Windows host passes its tests (main handover, Phases 3
 and 4)\
@@ -255,12 +255,12 @@ tested in the session report.
 
 **A1 — Student client (Part A)**
 
--   [implemented for simulator; real TLS pinning `TODO` for Milestone 2] Canonical `exammaker://join?v=1...` QR join with version rejection, 64-hex SPKI interface, and Q3 SHA-256 Base32 typed-address verification code.
--   [implemented; JVM unit-tested] Roster login (ID and PIN), name confirmation, `"Not me"` student ID lock + neutral teacher-help message.
--   [implemented; fail-closed Keystore; SQLite-tested via Room Robolectric + `FakeExamDao`] Local encrypted storage, answer queue, explicit clear events (`Q9`), sync with acknowledgements.
--   [implemented; JVM unit-tested] Save states, countdown from server time, 10s heartbeat default + ±20% jittered backoff (`Q8`), reconnect resync.
--   [implemented; JVM + Room unit-tested] Idempotent submission, auto-finalized `ENDED` exams (`Q10`), `"Unverified (simulator)"` receipt label (`Q11`), immediate exam wipe + 7-day encrypted receipt-only list (`Q12`).
--   [implemented; not yet device-tested] `FLAG_SECURE` enforced from Login onward and re-verified on resume (`Q13`), information notice, Q4 integer API version check.
+-   [implemented for simulator + HTTPS/WSS client; not yet live-host tested] Canonical `exammaker://join?v=1...` QR join with version rejection, real `SpkiCertificatePinVerifier` (TLS 1.2+ X.509 SPKI SHA-256), and Q3 SHA-256 Base32 typed-address verification code (`CZPR-PZS3` vector verified).
+-   [implemented; JVM unit-tested] Roster login (`POST /v1/login`), conflict/rate-limit/version/401 handling, name confirmation (`/v1/session/confirm`), `"Not me"` student ID lock (`/v1/session/not-me`) + neutral teacher-help message.
+-   [implemented; fail-closed Keystore; SQLite-tested via Room Robolectric (CI) + `FakeExamDao` (25/25 JVM)] Local encrypted storage, `POST /v1/answers` 50-event batching, canonical JSON (`Q9` `cleared`), `SEQUENCE_GAP` reconciliation, and `highestSequenceAcked` resync.
+-   [implemented; JVM unit-tested] Save states, countdown from server time (`NOT_STARTED`/`ACTIVE`/`PAUSED`/`ENDED`), 10s heartbeat + WSS `/v1/live` header-auth with ±20% jittered backoff (`Q8`), reconnect resync, asset image prefetch (`/v1/assets/{assetId}`), and observable lifecycle batching (`/v1/lifecycle-events`).
+-   [implemented; JVM vector-tested; not yet live-host tested] Idempotent submission (`/v1/submission` POST/GET), auto-finalized `ENDED` exams (`Q10`), pure Kotlin RFC 8032 Ed25519 receipt verification (`Q11` + `CanonicalAnswerHash` vectors verified), immediate exam wipe + 7-day encrypted receipt-only list (`Q12`).
+-   [implemented; not yet device-tested] `FLAG_SECURE` enforced from Login onward and re-verified on resume (`Q13`), information notice, Q4 integer API version check (`/v1/hello`).
 -   [partial — practice mode flag and base English accessibility/strings implemented; TalkBack device pass and Q15 translations planned] Practice mode support, accessibility, and translations.
 
 **A2 — Host skeleton (Part B — planned)**
@@ -505,6 +505,41 @@ Note: `handover.md` (the shared engine handover) was not attached in this worksp
     3.  Execute Section 14 physical-device checklist items 1–10.
 -   **Build status:**
     -   Student client (Part A): Compiles cleanly; 20/20 unit + Room Robolectric tests pass; no device/UI tests executed yet.
+    -   Android host (Part B): Not started.
+-   **Device and capacity evidence:** `(not tested)` in Section 15.
+
+## Session Report — 2026-12-12 (Milestone 2: OpenAPI `0.1.0-draft` Server Connectivity, TLS Pinning & Ed25519)
+
+-   **Completed (Implemented):**
+    -   Added `OkHttp 4.10.0` (`libs.okhttp`) and `android.permission.INTERNET` (`DECISIONS.md` §6.7 Milestone 2).
+    -   Implemented `SpkiCertificatePinVerifier` (TLS 1.2+ leaf X.509 SPKI SHA-256 pinning, `CertificatePinMismatchException` fail-closed handling, pinned LAN `HostnameVerifier`), preserving `TodoStubCertificatePinVerifier` strictly for `FakeExamServer`.
+    -   Implemented `HttpExamServerApi` and `RoutingExamServerApi` supporting Classroom Server (HTTPS/WSS) vs Offline Simulator mode switching: `GET /v1/hello`, `POST /v1/login` (`401`/`403`/`409`/`426`/`429`), `/v1/session/{confirm,not-me,state}`, `GET /v1/exam`, `GET /v1/assets/{assetId}`, `POST /v1/answers` 50-event batching + `SEQUENCE_GAP` reconciliation (fixed `flushMutex` deadlock by adding `resyncAfterReconnect(flushPendingAfter = false)`), `POST /v1/heartbeat`, `WSS GET /v1/live` header-bearer live events (`exam.status`, `time.sync`, `session.revoked`), `POST`/`GET /v1/submission`, and `POST /v1/lifecycle-events` (`LOW_BATTERY`, `LOW_STORAGE`).
+    -   Implemented pure Kotlin `CanonicalAnswerHash` and `Ed25519Verifier` / `ReceiptSignatureVerifier` (`minSdk 24`+) reproducing the OpenAPI `x-test-vectors`, and added `ExamStatus.NOT_STARTED` waiting UI, `exam.instructions` card, and asset image rendering in `ExamScreen`.
+-   **Completed (Tested):**
+    -   `compile_applet` — **PASSED**.
+    -   Pure JVM unit tests: `./gradlew :app:testDebugUnitTest --tests ...` (**25/25 tests across 6 suites — PASSED**), including `OpenApiContractAndCryptoTest` (all 3 `openapi.yaml` `x-test-vectors` + SPKI pinning), `SEQUENCE_GAP` + `highestSequenceAcked` + `401` answer-preservation tests in `AnswerQueueAndSyncTest`, and `VerificationFailed` preservation in `SubmissionStateMachineTest`.
+-   **Not completed (Merely Planned / Blocked Offline / Untested on Live Host):**
+    -   Live integration testing against a running Windows or Android exam server host.
+    -   `ExamDatabaseRobolectricTest` and `ExampleRobolectricTest` failed in this offline sandbox (`MavenArtifactFetcher.java:129` `IOException` downloading `android-all`); scheduled to run in online CI (`build.yml`).
+    -   Hardware `AndroidKeyStore`, CameraX QR scanning, OS-level `FLAG_SECURE`, TalkBack/RTL/`2.0x` font scaling, `values-*/strings.xml` translations, and Part B (Android host).
+-   **Files changed:** See `STATUS.md` Section 5.
+-   **Tests run:**
+    -   `compile_applet` → **PASSED**
+    -   Pure JVM unit tests (6 suites) → **PASSED (25/25)**
+    -   Full `:app:testDebugUnitTest` → 25 pure JVM tests passed; 2 Robolectric tests blocked offline by `MavenArtifactFetcher`.
+-   **Known issues:**
+    -   OpenAPI `0.1.0-draft` vs `DECISIONS.md` discrepancies (`ExamStatus.NOT_STARTED`, missing `isPracticeMode`, `401`/`403` `ACCOUNT_LOCKED`, LAN IP SANs, and `x-open-questions`) are documented in `QUESTIONS.md` rather than guessed.
+-   **Security notes:**
+    -   Session tokens and PINs are never logged or placed in URLs/query strings (`Authorization: Bearer` header on HTTPS and WSS). Invalid Ed25519 receipts keep state at `SUBMISSION_PENDING` without deleting Room answers. `401` expiration clears only the token while preserving local answers.
+-   **Decisions made:**
+    -   Implemented pure Kotlin RFC 8032 Ed25519 + Base64url decoding so receipt verification works identically across API 24–36 and JVM unit tests without additional cryptographic dependencies.
+    -   Defaulted `JoinScreen` to live classroom HTTPS mode with an explicit offline simulator chip for testing `FakeExamServer`.
+-   **Next steps:**
+    1.  Verify online CI (`build.yml`) passes all 27 unit + Robolectric tests and builds the debug APK.
+    2.  Run end-to-end tests against the Windows exam server host and resolve `QUESTIONS.md` items.
+    3.  Execute Section 14 hardware verification scenarios 1–10.
+-   **Build status:**
+    -   Student client (Part A): Compiles cleanly; 25/25 pure JVM unit tests pass; Robolectric requires online CI; live server & physical-device tests not yet run.
     -   Android host (Part B): Not started.
 -   **Device and capacity evidence:** `(not tested)` in Section 15.
 

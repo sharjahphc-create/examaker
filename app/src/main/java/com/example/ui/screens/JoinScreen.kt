@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -34,6 +35,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +77,7 @@ import java.util.Date
 @Composable
 fun JoinScreen(
     state: ExamUiState,
+    onToggleSimulatorMode: (Boolean) -> Unit,
     onOpenSimulator: () -> Unit,
     onOpenNotice: () -> Unit,
     onAcknowledgeNotice: () -> Unit,
@@ -93,6 +97,7 @@ fun JoinScreen(
 
     if (showQrScanner) {
         QrScannerDialog(
+            showDemoButton = state.useSimulator,
             onQrDetected = { raw ->
                 showQrScanner = false
                 onQrScanned(raw)
@@ -209,14 +214,16 @@ fun JoinScreen(
                             contentDescription = stringResource(R.string.notice_view_button),
                         )
                     }
-                    IconButton(
-                        onClick = onOpenSimulator,
-                        modifier = Modifier.testTag("simulator_settings_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = stringResource(R.string.cd_simulator_settings),
-                        )
+                    if (state.useSimulator) {
+                        IconButton(
+                            onClick = onOpenSimulator,
+                            modifier = Modifier.testTag("simulator_settings_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = stringResource(R.string.cd_simulator_settings),
+                            )
+                        }
                     }
                 },
             )
@@ -246,6 +253,39 @@ fun JoinScreen(
 
                 state.error?.let { err ->
                     ErrorBannerCard(error = err, onDismiss = onDismissError)
+                }
+
+                // Live classroom server vs offline simulator selector
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !state.useSimulator,
+                        onClick = { onToggleSimulatorMode(false) },
+                        label = { Text(stringResource(R.string.join_mode_live_server)) },
+                        leadingIcon = if (!state.useSimulator) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mode_live_server_chip"),
+                    )
+                    FilterChip(
+                        selected = state.useSimulator,
+                        onClick = { onToggleSimulatorMode(true) },
+                        label = { Text(stringResource(R.string.join_mode_simulator)) },
+                        leadingIcon = if (state.useSimulator) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mode_simulator_chip"),
+                    )
                 }
 
                 // Primary QR Join Card
@@ -284,7 +324,13 @@ fun JoinScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = stringResource(R.string.join_pinning_todo_note),
+                                text = stringResource(
+                                    if (state.useSimulator) {
+                                        R.string.join_pinning_simulator_note
+                                    } else {
+                                        R.string.join_pinning_todo_note
+                                    }
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
@@ -503,6 +549,7 @@ private fun JoinScreenPreview() {
     ExamMakerTheme {
         JoinScreen(
             state = ExamUiState(),
+            onToggleSimulatorMode = {},
             onOpenSimulator = {},
             onOpenNotice = {},
             onAcknowledgeNotice = {},

@@ -113,4 +113,33 @@ class SubmissionStateMachineTest {
         assertEquals(first.receipt.receiptId, second.receipt.receiptId)
         assertEquals(first.receipt.signature, second.receipt.signature)
     }
+
+    @Test
+    fun `invalid Ed25519 signature keeps submission pending and never wipes exam data`() = runTest {
+        repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "b")).getOrThrow()
+
+        val badSigServer = object : com.example.core.network.ExamServerApi by server {
+            override suspend fun submitExam(
+                sessionToken: String,
+                request: SubmissionRequest,
+            ): SubmissionResult = SubmissionResult.VerificationFailed(
+                supportCode = "ERR-RECEIPT-SIG",
+                message = "Receipt signature check failed.",
+            )
+        }
+        val strictRepo = ExamRepository(
+            dao = dao,
+            serverApi = badSigServer,
+            crypto = TestPayloadCrypto(),
+            serverClock = ServerClock(elapsedRealtimeMs = { 10_000L }, wallClockMs = { 1_000_000L }),
+        )
+        strictRepo.restoreSessionIfPresent().getOrThrow()
+
+        val result = strictRepo.submitExam()
+        assertTrue(result is SubmissionResult.VerificationFailed)
+        assertEquals(SaveState.SUBMISSION_PENDING, strictRepo.syncStatusFlow.first().overallSaveState)
+        assertNull(strictRepo.confirmedReceipt.value)
+        assertEquals(1, dao.getAnswersSnapshot().size)
+        assertNotNull(dao.getSession())
+    }
 }
