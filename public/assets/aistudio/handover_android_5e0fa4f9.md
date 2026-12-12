@@ -4,7 +4,7 @@
 **Project:** ExamMaker\
 **Companion to:** `handover.md` (Revision 2), which remains the source of
 truth for shared architecture, security, and API behavior\
-**Status:** Proposed — not yet implemented or verified\
+**Status:** In progress — Part A Milestone 1 implemented against `FakeExamServer` (JVM unit-tested; not yet device-tested or connected to real host)\
 **Delivery order:** Student client alongside the Windows host; Android
 host after the Windows host passes its tests (main handover, Phases 3
 and 4)\
@@ -248,52 +248,52 @@ tested in the session report.
 
 **A0 — Discovery**
 
--   Inspect the repository, existing Android client and server code,
-    minimum SDK, build tooling, and language versions.
--   Record branch, commit, build status, and baseline test results.
--   List existing behavior that must not regress.
+-   [implemented] Inspect the repository, existing Android client and server code,
+    minimum SDK (`minSdk 24`, `compileSdk 36`, `targetSdk 36`, Kotlin `2.4.21`), build tooling, and language versions.
+-   [implemented] Record branch, commit, build status, and baseline test results (`STATUS.md`).
+-   [implemented] List existing behavior that must not regress.
 
 **A1 — Student client (Part A)**
 
--   QR join with certificate pinning, typed-address verification code.
--   Roster login (ID and PIN), name confirmation, "Not me".
--   Local encrypted storage, answer queue, sync with acknowledgements.
--   Save states, countdown from server time, reconnect and heartbeat.
--   Submission with signed receipt; cleanup after submission.
--   `FLAG_SECURE`, protection status, information notice, version check.
--   Practice mode support, accessibility, and translations.
+-   [partial — stub verifier `TODO`; QR + typed verification implemented, real TLS pinning planned] QR join with certificate pinning, typed-address verification code.
+-   [implemented] Roster login (ID and PIN), name confirmation, "Not me".
+-   [implemented; JVM unit-tested via `FakeExamDao`] Local encrypted storage, answer queue, sync with acknowledgements.
+-   [implemented; JVM unit-tested] Save states, countdown from server time, reconnect and heartbeat.
+-   [implemented; JVM unit-tested] Submission with signed receipt; cleanup after submission.
+-   [implemented; not yet device-tested] `FLAG_SECURE`, protection status, information notice, version check.
+-   [partial — practice mode flag and base English accessibility/strings implemented; TalkBack device pass and non-default translations planned] Practice mode support, accessibility, and translations.
 
-**A2 — Host skeleton (Part B)**
+**A2 — Host skeleton (Part B — planned)**
 
--   Foreground service running the shared engine, started by a visible
+-   [planned] Foreground service running the shared engine, started by a visible
     action, with notification and Stop.
--   Status screen and health endpoint.
--   Process death recovery.
+-   [planned] Status screen and health endpoint.
+-   [planned] Process death recovery.
 
-**A3 — Network and security**
+**A3 — Network and security (planned)**
 
--   Interface binding, address-change detection, certificate and QR.
--   Admin password, route separation, Keystore-protected secrets.
+-   [planned] Interface binding, address-change detection, certificate and QR.
+-   [planned] Admin password, route separation, Keystore-protected secrets.
 
-**A4 — Power, heat, and readiness**
+**A4 — Power, heat, and readiness (planned)**
 
--   Wake and Wi-Fi locks, battery and thermal checks, storage checks.
--   Readiness check and clear teacher warnings.
+-   [planned] Wake and Wi-Fi locks, battery and thermal checks, storage checks.
+-   [planned] Readiness check and clear teacher warnings.
 
-**A5 — Persistence, backup, recovery**
+**A5 — Persistence, backup, recovery (planned)**
 
--   Database settings, integrity checks, backup to a second location.
--   Export everything now; restore onto a clean install.
+-   [planned] Database settings, integrity checks, backup to a second location.
+-   [planned] Export everything now; restore onto a clean install.
 
-**A6 — Teacher features**
+**A6 — Teacher features (planned)**
 
--   Roster, sections, dashboard, results, regrade, export, make-up
+-   [planned] Roster, sections, dashboard, results, regrade, export, make-up
     exam, adapted to phone screens.
 
-**A7 — Device certification**
+**A7 — Device certification (planned)**
 
--   Run tiered tests per device model (Section 14), starting small.
--   Record a device and capacity table; update warnings in the app.
+-   [planned] Run tiered tests per device model (Section 14), starting small.
+-   [planned] Record a device and capacity table; update warnings in the app.
 
 ## 14. Android test plan
 
@@ -362,8 +362,10 @@ Only list a capacity that passed the acceptance tests on that device.
   -----------------------------------------------------------------------
   Decision                            Notes
   ----------------------------------- -----------------------------------
-  Minimum supported Android version   Affects `FLAG_SECURE`, service
-                                      rules, TLS, storage APIs
+  Minimum supported Android version   Currently configured at `minSdk 24`
+                                      in `app/build.gradle.kts`; affects
+                                      `FLAG_SECURE`, service rules, TLS,
+                                      storage APIs
 
   Foreground service type and         Must match platform policy and be
   justification                       tested for long sessions
@@ -420,6 +422,56 @@ shared behavior changed) with:
     client counts, network, duration, metrics, and failures.
 
 Clearly distinguish implemented, tested, and merely planned work.
+
+------------------------------------------------------------------------
+
+## Session Report — 2026-12-12 (Milestone 1: Part A Student Client, A1 Partial)
+
+Note: `handover.md` (the shared engine handover) was not attached in this workspace; unresolved shared protocol and policy questions are logged in `QUESTIONS.md` rather than guessed.
+
+-   **Completed (Implemented):**
+    -   Configured `ExamMaker Student` identity (`com.aistudio.exammakerstudent.qrzxkm`, adaptive icon, local fonts, Material 3 light/dark theme, disabled cloud backup).
+    -   Join flow (`JoinScreen`, `QrScannerDialog` with CameraX + ZXing and `CAMERA` runtime permission rationale, `QrPayloadParser`, typed-address fallback with short verification code dialog, API version check, and first-exam privacy notice via DataStore).
+    -   Login & identity confirmation (`LoginScreen` with `student_id` + `PIN`, `ConfirmIdentityScreen` with `"Hi <name>, is this you?"` and `"Not me"` teacher alert).
+    -   Exam flow (`ExamScreen` supporting single-choice, multiple-select, true/false, short-answer; monotonic `ServerClock` anchored to server time with pause/extension/end handling; low-battery/low-storage banners; observable lifecycle events).
+    -   Local-first encrypted Room persistence (`ExamDatabase`, `ExamDao`, `KeystoreCryptoManager`) and `ExamRepository` sync engine (unique event IDs, monotonic sequence numbers, schema version, ascending flush, idempotent retries, exponential backoff, heartbeat, reconnect resync, process-kill recovery).
+    -   Visible save states (`Saved on device`, `Syncing`, `Saved on server`, `Not connected`, `Submitting`, `Submission pending`, `Submitted`) and idempotent submission state machine (`ReceiptScreen` with zero-permission `CreateDocument` export and immediate local Room wipe upon confirmed receipt).
+    -   `FakeExamServer` and in-app `SimulatorControlsDialog` for testing disconnects, submission drops, duplicate acks, certificate mismatch, version mismatch, `FLAG_SECURE` failure, pause/extend/end, and practice mode.
+-   **Completed (Tested — JVM Unit Tests Only):**
+    -   Verified debug compilation (`compile_applet`).
+    -   Verified 11 pure JVM unit tests (`AnswerQueueAndSyncTest`, `SubmissionStateMachineTest`, `SaveStateTransitionsTest`, `QrAndClockUnitTest`, `ExampleUnitTest`) using `FakeExamDao` and `FakeExamServer`.
+-   **Not completed (Merely Planned / Deferred):**
+    -   Real TLS X.509 certificate pinning (`CertificatePinVerifier` is currently `TodoStubCertificatePinVerifier`).
+    -   Real LAN HTTP/WebSocket transport client replacing `FakeExamServer`.
+    -   Asymmetric server signature verification on `SubmissionReceipt`.
+    -   Non-English translations (`values-*/strings.xml`), Compose UI tests, and physical-device/emulator execution of Section 14 scenarios 1–10.
+    -   Part B (Android server host, Tasks A2–A7).
+-   **Files changed:** See `STATUS.md` Section 4 for the complete exact path list (`metadata.json`, `settings.gradle.kts`, `gradle/libs.versions.toml`, `app/build.gradle.kts`, `app/src/main/AndroidManifest.xml`, `app/src/main/res/**`, `app/src/main/java/com/example/**`, `app/src/test/java/com/example/**`, `STATUS.md`, `QUESTIONS.md`, `public/assets/aistudio/handover_android_5e0fa4f9.md`).
+-   **Tests run:**
+    -   `compile_applet` → **PASSED**
+    -   `./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --tests "com.example.QrAndClockUnitTest" --tests "com.example.AnswerQueueAndSyncTest" --tests "com.example.SubmissionStateMachineTest" --tests "com.example.SaveStateTransitionsTest"` → **PASSED** (11/11 tests)
+    -   `./gradlew :app:testDebugUnitTest` (full suite) → **FAILED** on `ExampleRobolectricTest` only (`MavenArtifactFetcher.java:129` `IOException` in offline container; all 11 JVM unit tests passed).
+-   **Known issues:**
+    -   Robolectric tests cannot fetch `android-all` artifacts in this offline build container.
+    -   Real Room SQLite persistence, Android Keystore hardware crypto, CameraX QR scanning, `FLAG_SECURE` OS blocking, and TalkBack traversal have NOT been tested on an Android device or emulator yet.
+-   **Security notes:**
+    -   `FLAG_SECURE` is applied in `MainActivity` before sensitive screens render and in `ApplySecureDialogFlag` / `SecureAlertDialog` for exam dialogs; if disabled/unsupported, question content is blocked with a warning. (Still subject to Section 17 caveats: does not prevent external cameras or rooted bypasses.)
+    -   PINs and session tokens are never logged (`SafeLogger` redacts secrets) and never placed in URLs. No answer keys or grading logic exist on the client.
+    -   Certificate pinning and receipt signature verification are **stubbed** for Milestone 1 and MUST be replaced before production LAN use.
+    -   `SessionStateEntity` stores an encrypted `sessionToken` in Room until submission to allow process-kill recovery without re-entering a PIN (pending confirmation in `QUESTIONS.md`).
+-   **Decisions made:**
+    -   Used `SystemClock.elapsedRealtime()` anchored to server timestamps in `ServerClock` to resist manual device clock changes.
+    -   Wiped exam answers, queue, and session rows immediately upon receiving `SubmissionReceipt`, keeping the receipt only in memory on `ReceiptScreen` until dismissed.
+    -   Built JVM unit tests against `FakeExamDao` so sync ordering, retry idempotency, and submission transitions execute reliably offline.
+-   **Next steps:**
+    1.  Resolve open protocol/policy items in `QUESTIONS.md` with the missing `handover.md` specification.
+    2.  Run full `./gradlew :app:testDebugUnitTest` in an online CI environment (GitHub Actions) and add real Room/Compose UI tests.
+    3.  Implement Milestone 2 real TLS `CertificatePinVerifier` and LAN `ExamServerApi` client.
+    4.  Execute Section 14 student-client verification (items 1–10) on physical Android hardware.
+-   **Build status:**
+    -   Student client (Part A): Debug APK builds cleanly; 11/11 JVM unit tests pass; Robolectric blocked offline; no device/UI tests run yet.
+    -   Android host (Part B): Not started (planned after Windows host validation).
+-   **Device and capacity evidence:** None yet — no physical Android device or streaming emulator tests executed in Milestone 1 (`(not tested)` in Section 15).
 
 ------------------------------------------------------------------------
 
