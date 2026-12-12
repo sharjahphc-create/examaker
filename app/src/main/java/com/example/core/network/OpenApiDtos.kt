@@ -124,7 +124,7 @@ internal data class SubmissionRequestDto(
 )
 
 internal data class ReceiptDto(
-    val receiptVersion: String,
+    val receiptVersion: String? = "exammaker-receipt-v1",
     val receiptId: String,
     val examId: String,
     val studentId: String,
@@ -132,7 +132,7 @@ internal data class ReceiptDto(
     val serverTimestampMs: Long,
     val answersSha256Hex: String,
     val serverFinalized: Boolean,
-    val signatureAlgorithm: String,
+    val signatureAlgorithm: String? = "Ed25519",
     val signature: String,
 )
 

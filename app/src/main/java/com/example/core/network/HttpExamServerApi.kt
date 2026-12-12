@@ -666,7 +666,14 @@ class HttpExamServerApi(
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        executeSubmissionCall(client, endpoint, httpReq)
+        executeSubmissionCall(
+            client = client,
+            endpoint = endpoint,
+            httpReq = httpReq,
+            sessionToken = sessionToken,
+            request = request,
+            allowEndedPollFallback = true,
+        )
     }
 
     override suspend fun pollSubmissionStatus(
@@ -682,13 +689,23 @@ class HttpExamServerApi(
             .get()
             .build()
 
-        executeSubmissionCall(client, endpoint, httpReq)
+        executeSubmissionCall(
+            client = client,
+            endpoint = endpoint,
+            httpReq = httpReq,
+            sessionToken = sessionToken,
+            request = request,
+            allowEndedPollFallback = false,
+        )
     }
 
-    private fun executeSubmissionCall(
+    private suspend fun executeSubmissionCall(
         client: OkHttpClient,
         endpoint: ExamServerEndpoint,
         httpReq: Request,
+        sessionToken: String,
+        request: SubmissionRequest,
+        allowEndedPollFallback: Boolean,
     ): SubmissionResult {
         return try {
             client.newCall(httpReq).execute().use { response ->
@@ -706,6 +723,9 @@ class HttpExamServerApi(
                             supportCode = "ERR-AUTH-FORBIDDEN",
                             message = err.message.ifBlank { "Access denied for this token type." },
                         )
+                    }
+                    if (allowEndedPollFallback && response.code == 409 && err?.code == "EXAM_ENDED") {
+                        return pollSubmissionStatus(sessionToken, request)
                     }
                     return if (err?.retryable == true || response.code >= 500) {
                         SubmissionResult.PendingConnection("ERR-SUB-${response.code}")
@@ -725,7 +745,16 @@ class HttpExamServerApi(
         }
     }
 
-    private fun mapSubmissionResultDto(
+    internal fun mapSubmissionJson(
+        body: String,
+        endpoint: ExamServerEndpoint,
+    ): SubmissionResult {
+        val dto = JsonSerialization.fromJson<SubmissionResultDto>(body)
+            ?: return SubmissionResult.PendingConnection("ERR-SUB-PARSE")
+        return mapSubmissionResultDto(dto, endpoint)
+    }
+
+    internal fun mapSubmissionResultDto(
         dto: SubmissionResultDto,
         endpoint: ExamServerEndpoint,
     ): SubmissionResult {
@@ -759,8 +788,10 @@ class HttpExamServerApi(
         )
 
         val pinnedPk = endpoint.receiptPublicKeyBase64Url ?: activeReceiptPublicKey
-        val validAlgorithm = r.receiptVersion == "exammaker-receipt-v1" &&
-            r.signatureAlgorithm == "Ed25519"
+        val receiptVersion = r.receiptVersion?.takeIf { it.isNotBlank() } ?: "exammaker-receipt-v1"
+        val signatureAlgorithm = r.signatureAlgorithm?.takeIf { it.isNotBlank() } ?: "Ed25519"
+        val validAlgorithm = receiptVersion == "exammaker-receipt-v1" &&
+            signatureAlgorithm == "Ed25519"
         val signatureOk = validAlgorithm &&
             !pinnedPk.isNullOrBlank() &&
             ReceiptSignatureVerifier.verifyReceipt(unsignedReceipt, pinnedPk)

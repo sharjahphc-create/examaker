@@ -149,6 +149,8 @@
     <string name="review_go_back">Return to questions</string>
     <string name="submission_pending_title">Submission pending</string>
     <string name="submission_pending_body">The exam server did not confirm your submission yet because the connection dropped. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission once reconnected.</string>
+    <string name="submission_pending_queue_body">Some answer updates could not sync to the exam server before submitting. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission once reconnected.</string>
+    <string name="submission_pending_server_body">The exam server has not finalized a receipt for your exam yet. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission in a moment.</string>
     <string name="submission_retry_button">Retry submission</string>
     <string name="exam_ended_by_server_banner">Exam ended — confirming your submission…</string>
 

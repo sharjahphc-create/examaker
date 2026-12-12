@@ -26,7 +26,8 @@ All 14 resolved questions and platform proposals (`Q1`–`Q14`, `Q16`) from Mile
    - Confirmed server-side parity for `answersSha256Hex` (client reproduces all 3 `x-test-vectors` locally; server parity must still be verified against the running host).
 
 6. **Remaining `Receipt` metadata vs `api/openapi.yaml` schema:**
-   - `Receipt` in `api/openapi.yaml` includes `receiptId`, `examId`, `studentId`, `submissionId`, `serverTimestampMs`, `answersSha256Hex`, `serverFinalized`, `signatureAlgorithm`, `signature`, omitting `studentName`, `examTitle`, `answeredCount`, and `totalQuestions`. The client populates those display fields from local session context while verifying Ed25519 against the canonical 7-line `exammaker-receipt-v1` payload. Confirm whether display metadata stays client-derived or should be added to `Receipt`.
+   - `Receipt` in `api/openapi.yaml` includes `receiptVersion`, `receiptId`, `examId`, `studentId`, `submissionId`, `serverTimestampMs`, `answersSha256Hex`, `serverFinalized`, `signatureAlgorithm`, `signature`, omitting `studentName`, `examTitle`, `answeredCount`, and `totalQuestions`. The client populates those display fields from local session context while verifying Ed25519 against the canonical 7-line `exammaker-receipt-v1` payload. Confirm whether display metadata stays client-derived or should be added to `Receipt`.
+   - Note: `Examaker-Server`'s `kotlinx.serialization` `wireJson` sets `encodeDefaults = false`, which omits `receiptVersion` (`"exammaker-receipt-v1"`) and `signatureAlgorithm` (`"Ed25519"`) from `/v1/submission` and `/v1/session/state` JSON responses even though `api/openapi.yaml` marks both `required`. The client now defaults missing values to `"exammaker-receipt-v1"` / `"Ed25519"` while still rejecting unknown explicit values; confirm whether the server should enable `encodeDefaults = true` or `@EncodeDefault` for strict OpenAPI conformance.
 
 ## Remaining Non-API Open Items
 

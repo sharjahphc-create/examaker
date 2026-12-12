@@ -222,9 +222,16 @@ fun ExamScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SaveStateBadge(saveState = SaveState.SUBMISSION_PENDING)
                     Text(
-                        text = stringResource(R.string.submission_pending_body),
+                        text = state.submissionPendingMessage ?: stringResource(R.string.submission_pending_body),
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    state.submissionPendingSupportCode?.let { code ->
+                        Text(
+                            text = stringResource(R.string.error_code_format, code),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             },
             confirmButton = {

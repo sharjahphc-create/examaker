@@ -100,6 +100,8 @@ data class ExamUiState(
     val showReviewDialog: Boolean = false,
     val showSyncDetailsDialog: Boolean = false,
     val showSubmissionPendingDialog: Boolean = false,
+    val submissionPendingMessage: String? = null,
+    val submissionPendingSupportCode: String? = null,
     val isAutoFinalizingEndedExam: Boolean = false,
 
     // Security & Device care
@@ -995,34 +997,44 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun submitExam(serverFinalized: Boolean = false) {
         val repo = repository ?: return
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
-            _uiState.update { it.copy(showReviewDialog = false) }
+            _uiState.update {
+                it.copy(
+                    showReviewDialog = false,
+                    error = null,
+                    submissionPendingMessage = null,
+                    submissionPendingSupportCode = null,
+                )
+            }
             when (val result = repo.submitExam(serverFinalized = serverFinalized)) {
                 is SubmissionResult.Confirmed -> {
                     // Handled reactively by confirmedReceipt collector
                 }
 
                 is SubmissionResult.PendingConnection -> {
+                    val pendingMessage = when (result.supportCode) {
+                        "ERR-SUB-QUEUE" -> ctx.getString(R.string.submission_pending_queue_body)
+                        "ERR-SUB-PENDING" -> ctx.getString(R.string.submission_pending_server_body)
+                        else -> ctx.getString(R.string.submission_pending_body)
+                    }
                     _uiState.update {
                         it.copy(
                             isAutoFinalizingEndedExam = false,
                             showSubmissionPendingDialog = true,
+                            submissionPendingMessage = pendingMessage,
+                            submissionPendingSupportCode = result.supportCode,
                         )
                     }
                 }
 
                 is SubmissionResult.VerificationFailed -> {
-                    val ctx = getApplication<Application>()
                     _uiState.update {
                         it.copy(
                             isAutoFinalizingEndedExam = false,
                             showSubmissionPendingDialog = true,
-                            error = ClientError(
-                                title = ctx.getString(R.string.receipt_verification_failed),
-                                message = result.message,
-                                nextStep = ctx.getString(R.string.submission_retry_button),
-                                supportCode = result.supportCode,
-                            ),
+                            submissionPendingMessage = result.message,
+                            submissionPendingSupportCode = result.supportCode,
                         )
                     }
                 }
@@ -1036,17 +1048,12 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                         handleSessionForbiddenFromServer()
                         return@launch
                     }
-                    val ctx = getApplication<Application>()
                     _uiState.update {
                         it.copy(
                             isAutoFinalizingEndedExam = false,
                             showSubmissionPendingDialog = true,
-                            error = ClientError(
-                                title = ctx.getString(R.string.submission_pending_title),
-                                message = result.message,
-                                nextStep = ctx.getString(R.string.submission_retry_button),
-                                supportCode = result.supportCode,
-                            ),
+                            submissionPendingMessage = result.message,
+                            submissionPendingSupportCode = result.supportCode,
                         )
                     }
                 }
@@ -1055,7 +1062,13 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissSubmissionPendingDialog() {
-        _uiState.update { it.copy(showSubmissionPendingDialog = false) }
+        _uiState.update {
+            it.copy(
+                showSubmissionPendingDialog = false,
+                submissionPendingMessage = null,
+                submissionPendingSupportCode = null,
+            )
+        }
     }
 
     fun finishAndReturnHome() {

@@ -6,7 +6,9 @@ import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.QuestionType
 import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.SubmissionReceipt
+import com.example.core.model.SubmissionResult
 import com.example.core.network.CertificatePinResult
+import com.example.core.network.HttpExamServerApi
 import com.example.core.network.SpkiCertificatePinVerifier
 import com.example.core.network.VerificationCodeGenerator
 import com.example.core.security.Ed25519Verifier
@@ -268,6 +270,49 @@ class OpenApiContractAndCryptoTest {
 
         val mismatch = verifier.verifyFingerprint(endpoint, "f".repeat(64))
         assertTrue(mismatch is CertificatePinResult.Mismatch)
+    }
+
+    @Test
+    fun `HttpExamServerApi verifies receipt when server omits default receiptVersion and signatureAlgorithm`() {
+        val publicKey = "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+        val endpoint = ExamServerEndpoint(
+            host = "192.168.1.20",
+            port = 8443,
+            joinCode = "K7M2QX",
+            certFingerprint = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+            joinedViaQr = true,
+            receiptPublicKeyBase64Url = publicKey,
+        )
+        // Examaker-Server encodes with encodeDefaults=false, omitting receiptVersion and signatureAlgorithm
+        val wireJsonMissingDefaults = """
+            {
+              "state": "SUBMITTED",
+              "receipt": {
+                "receiptId": "rcpt_0001",
+                "examId": "exam_math_q1",
+                "studentId": "S1001",
+                "submissionId": "sub_0001",
+                "serverTimestampMs": 1765526400000,
+                "answersSha256Hex": "bd67a918c3bcea577b42da08ea5c096d51d7f1394aec5fc04589b0a7e0be3b49",
+                "serverFinalized": false,
+                "signature": "6o1CMjAOnnFCP6x4oge7wU35qjwh-iOrDFdlpPiZkrEjMBEJAVF9IQlTKn2QPQBdmG2ghvRvHImihmVC8zFfDA"
+              }
+            }
+        """.trimIndent()
+
+        val result = HttpExamServerApi().mapSubmissionJson(wireJsonMissingDefaults, endpoint)
+        assertTrue("Expected Confirmed but got $result", result is SubmissionResult.Confirmed)
+        val confirmed = result as SubmissionResult.Confirmed
+        assertEquals(ReceiptVerificationStatus.VERIFIED_ED25519, confirmed.receipt.verificationStatus)
+        assertEquals("rcpt_0001", confirmed.receipt.receiptId)
+
+        // Explicit unsupported algorithm must still fail closed with VerificationFailed
+        val badAlgoJson = wireJsonMissingDefaults.replace(
+            "\"serverFinalized\": false,",
+            "\"serverFinalized\": false, \"signatureAlgorithm\": \"RSA\",",
+        )
+        val failed = HttpExamServerApi().mapSubmissionJson(badAlgoJson, endpoint)
+        assertTrue(failed is SubmissionResult.VerificationFailed)
     }
 
     private fun hexToBytes(hex: String): ByteArray {
