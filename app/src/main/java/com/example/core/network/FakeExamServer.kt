@@ -12,6 +12,7 @@ import com.example.core.model.ObservableEvent
 import com.example.core.model.Question
 import com.example.core.model.QuestionOption
 import com.example.core.model.QuestionType
+import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.ResyncResponse
 import com.example.core.model.ServerConnectionResult
 import com.example.core.model.StudentLoginResult
@@ -40,6 +41,7 @@ data class FakeServerConfig(
     val extensionMinutes: Int = 0,
     val isPracticeMode: Boolean = false,
     val forceFlagSecureFailure: Boolean = false,
+    val useDemoFastHeartbeat: Boolean = false,
 )
 
 private data class FakeRosterRecord(
@@ -67,13 +69,20 @@ class FakeExamServer(
 ) : ExamServerApi {
 
     companion object {
-        const val SUPPORTED_API_VERSION = 1
-        const val EXPECTED_FINGERPRINT = "SHA256:9F8A4C21E7B0D356A18C44F9027B6E3D"
-        const val MISMATCHED_FINGERPRINT = "SHA256:0000DEAD1111BEEF2222CAFE3333BABE"
-        const val VERIFICATION_SHORT_CODE = "482-915"
+        const val CLIENT_API_VERSION = 1
+        const val MIN_SERVER_API_VERSION = 1
+        const val SERVER_API_VERSION = 1
+        const val MIN_CLIENT_API_VERSION = 1
+
+        // 64 lowercase hex SPKI SHA-256 fingerprint (DECISIONS.md Q2)
+        const val EXPECTED_FINGERPRINT =
+            "9f8a4c21e7b0d356a18c44f9027b6e3d112233445566778899aabbccddeeff00"
+        const val MISMATCHED_FINGERPRINT =
+            "0000dead1111beef2222cafe3333babe00001111222233334444555566667777"
+        const val SAMPLE_PUBLIC_KEY_B64U = "dGVzdC1lZDI1NTE5LXB1YmxpYy1rZXktbWlsZXN0b25lLTE"
         const val SAMPLE_JOIN_CODE = "BIO-101"
         const val SAMPLE_QR_PAYLOAD =
-            "exammaker://join?host=192.168.1.40&port=8443&code=BIO-101&fp=SHA256:9F8A4C21E7B0D356A18C44F9027B6E3D"
+            "exammaker://join?v=1&host=192.168.1.40&port=8443&code=BIO-101&fp=$EXPECTED_FINGERPRINT&pk=$SAMPLE_PUBLIC_KEY_B64U"
     }
 
     private val mutex = Mutex()
@@ -87,6 +96,7 @@ class FakeExamServer(
     )
 
     private val sessionsByToken = mutableMapOf<String, FakeSession>()
+    private val lockedStudentIds = mutableSetOf<String>()
     private val acceptedEvents = linkedMapOf<String, AnswerEvent>()
     private val latestByQuestion = mutableMapOf<String, Pair<Long, AnswerPayload>>()
     private val receiptsByIdempotencyKey = mutableMapOf<String, SubmissionReceipt>()
@@ -138,12 +148,19 @@ class FakeExamServer(
         _config.update { it.copy(extensionMinutes = it.extensionMinutes + minutes) }
     }
 
+    fun unlockAllStudentsForDemo() {
+        lockedStudentIds.clear()
+    }
+
     fun getAcceptedEventCount(): Int = acceptedEvents.size
 
     fun getLatestAnswerForQuestion(questionId: String): AnswerPayload? =
         latestByQuestion[questionId]?.second
 
     fun getNotMeAlertsCount(): Int = notMeAlerts.size
+
+    fun isStudentLocked(studentId: String): Boolean =
+        lockedStudentIds.contains(studentId.trim().uppercase())
 
     fun getObservableEventsSnapshot(): List<ObservableEvent> = observableEvents.toList()
 
@@ -170,14 +187,27 @@ class FakeExamServer(
             return ServerConnectionResult.CertificateMismatch(supportCode = "ERR-TLS-02")
         }
 
-        if (currentConfig.simulateIncompatibleVersion || clientApiVersion != SUPPORTED_API_VERSION) {
+        val serverApiVersion = SERVER_API_VERSION
+        val minClientApiVersion = if (currentConfig.simulateIncompatibleVersion) {
+            clientApiVersion + 1
+        } else {
+            MIN_CLIENT_API_VERSION
+        }
+
+        // Compatibility check per DECISIONS.md Q4
+        val compatible = clientApiVersion >= minClientApiVersion &&
+            serverApiVersion >= MIN_SERVER_API_VERSION
+        if (!compatible) {
             return ServerConnectionResult.VersionIncompatible(supportCode = "ERR-VER-03")
         }
 
+        val verificationCode = VerificationCodeGenerator.compute(endpoint.joinCode, presentedFp)
+
         return ServerConnectionResult.Connected(
             serverName = "Room 204 Server (${endpoint.host}:${endpoint.port})",
-            verificationCode = VERIFICATION_SHORT_CODE,
-            apiVersion = SUPPORTED_API_VERSION,
+            verificationCode = verificationCode,
+            apiVersion = serverApiVersion,
+            minClientApiVersion = minClientApiVersion,
             examTitle = if (currentConfig.isPracticeMode) {
                 "Biology Midterm (Practice)"
             } else {
@@ -185,6 +215,7 @@ class FakeExamServer(
             },
             isPracticeMode = currentConfig.isPracticeMode,
             requiresVerificationConfirmation = !endpoint.joinedViaQr,
+            receiptPublicKeyBase64Url = SAMPLE_PUBLIC_KEY_B64U,
         )
     }
 
@@ -200,28 +231,32 @@ class FakeExamServer(
         }
 
         val normalizedId = studentId.trim().uppercase()
-        val match = roster.firstOrNull {
-            it.studentId.equals(normalizedId, ignoreCase = true) && it.pin == pin.trim()
-        } ?: return StudentLoginResult.InvalidCredentials(supportCode = "ERR-AUTH-05")
-
-        val token = "tok_${UUID.randomUUID()}"
-        val sessionId = "sess_${match.studentId}_${UUID.randomUUID().toString().take(8)}"
         mutex.withLock {
+            if (lockedStudentIds.contains(normalizedId)) {
+                return@withLock StudentLoginResult.AccountLocked(supportCode = "ERR-AUTH-LOCKED")
+            }
+
+            val match = roster.firstOrNull {
+                it.studentId.equals(normalizedId, ignoreCase = true) && it.pin == pin.trim()
+            } ?: return@withLock StudentLoginResult.InvalidCredentials(supportCode = "ERR-AUTH-05")
+
+            val token = "sess_tok_${UUID.randomUUID()}"
+            val sessionId = "sess_${match.studentId}_${UUID.randomUUID().toString().take(8)}"
             sessionsByToken[token] = FakeSession(
                 studentId = match.studentId,
                 displayName = match.displayName,
                 sessionId = sessionId,
                 token = token,
             )
-        }
 
-        return StudentLoginResult.RosterMatch(
-            studentId = match.studentId,
-            displayName = match.displayName,
-            sessionToken = token,
-            sessionId = sessionId,
-            examId = "exam_bio_101",
-        )
+            StudentLoginResult.RosterMatch(
+                studentId = match.studentId,
+                displayName = match.displayName,
+                sessionToken = token,
+                sessionId = sessionId,
+                examId = "exam_bio_101",
+            )
+        }.let { return it }
     }
 
     override suspend fun confirmIdentity(sessionToken: String, confirmed: Boolean): Boolean {
@@ -235,7 +270,9 @@ class FakeExamServer(
                 session.confirmed = true
                 true
             } else {
+                // DECISIONS.md Q5: invalidate session and lock student_id until teacher clears alert
                 notMeAlerts.add(session.studentId)
+                lockedStudentIds.add(session.studentId.uppercase())
                 sessionsByToken.remove(sessionToken)
                 true
             }
@@ -369,10 +406,27 @@ class FakeExamServer(
             val now = timeProviderMs()
             val answeredCount = latestByQuestion.values.count { !it.second.isEmpty() }
             val receiptId = "RCPT-${UUID.randomUUID().toString().take(8).uppercase()}"
-            val signatureInput = "${receiptId}|${request.examId}|${session.studentId}|$now|$answeredCount"
-            val signature = sha256Hex(signatureInput).take(32).uppercase()
+            val submissionId = "SUB-${UUID.randomUUID().toString().take(8).uppercase()}"
+            val canonicalAnswers = latestByQuestion.entries
+                .sortedBy { it.key }
+                .joinToString(";") { "${it.key}=${JsonSerialization.toJson(it.value.second)}" }
+            val answersSha256 = sha256Hex(canonicalAnswers)
+
+            // Fixed canonical receipt payload per DECISIONS.md Q11 (simulator unsigned stub)
+            val receiptBody = listOf(
+                "exammaker-receipt-v1",
+                receiptId,
+                request.examId,
+                session.studentId,
+                submissionId,
+                now.toString(),
+                answersSha256,
+            ).joinToString("\n")
+            val simulatorStubSig = "SIM-UNVERIFIED-${sha256Hex(receiptBody).take(24).uppercase()}"
+
             val receipt = SubmissionReceipt(
                 receiptId = receiptId,
+                submissionId = submissionId,
                 examId = request.examId,
                 sessionId = request.sessionId,
                 studentId = session.studentId,
@@ -385,8 +439,14 @@ class FakeExamServer(
                 submittedAtServerMs = now,
                 answeredCount = answeredCount,
                 totalQuestions = sampleQuestions.size,
-                signature = "SIG-$signature",
-                verificationShortCode = VERIFICATION_SHORT_CODE,
+                answersSha256Hex = answersSha256,
+                signature = simulatorStubSig,
+                verificationShortCode = VerificationCodeGenerator.compute(
+                    SAMPLE_JOIN_CODE,
+                    EXPECTED_FINGERPRINT,
+                ),
+                verificationStatus = ReceiptVerificationStatus.UNVERIFIED_SIMULATOR,
+                serverFinalized = request.serverFinalized || currentConfig.examStatus == ExamStatus.ENDED,
             )
             receiptsByIdempotencyKey[request.idempotencyKey] = receipt
             SubmissionResult.Confirmed(receipt)
@@ -416,7 +476,7 @@ class FakeExamServer(
     }
 
     private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
     }
 }

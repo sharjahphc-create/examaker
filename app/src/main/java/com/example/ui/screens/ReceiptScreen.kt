@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.SaveState
 import com.example.core.model.SubmissionReceipt
 import com.example.ui.components.SaveStateBadge
@@ -61,6 +63,7 @@ import java.util.Date
 @Composable
 fun ReceiptScreen(
     receipt: SubmissionReceipt,
+    onMarkReceiptSaved: (String) -> Unit,
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -72,6 +75,7 @@ fun ReceiptScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             writeReceiptToUri(context, uri, receipt)
+            onMarkReceiptSaved(receipt.receiptId)
             savedCopyNotice = true
         }
     }
@@ -128,6 +132,41 @@ fun ReceiptScreen(
                     }
                 }
 
+                // DECISIONS.md Q11 & §6.4: Label simulator receipts honestly as unverified
+                val (badgeLabel, isWarningBadge) = when (receipt.verificationStatus) {
+                    ReceiptVerificationStatus.UNVERIFIED_SIMULATOR ->
+                        stringResource(R.string.receipt_unverified_simulator) to true
+                    ReceiptVerificationStatus.VERIFIED_ED25519 ->
+                        stringResource(R.string.receipt_verified_ed25519) to false
+                    ReceiptVerificationStatus.VERIFICATION_FAILED ->
+                        stringResource(R.string.receipt_verification_failed) to true
+                }
+                Surface(
+                    color = if (isWarningBadge) semantic.syncingBg else semantic.savedServerBg,
+                    contentColor = if (isWarningBadge) semantic.syncingFg else semantic.savedServerFg,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("receipt_verification_status_badge"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (isWarningBadge) Icons.Filled.Warning else Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -139,6 +178,11 @@ fun ReceiptScreen(
                         ReceiptRow(
                             label = stringResource(R.string.receipt_id_label),
                             value = receipt.receiptId,
+                            mono = true,
+                        )
+                        ReceiptRow(
+                            label = stringResource(R.string.receipt_submission_id_label),
+                            value = receipt.submissionId,
                             mono = true,
                         )
                         ReceiptRow(
@@ -164,6 +208,11 @@ fun ReceiptScreen(
                             value = DateFormat.getDateTimeInstance().format(Date(receipt.submittedAtServerMs)),
                         )
                         HorizontalDivider()
+                        ReceiptRow(
+                            label = stringResource(R.string.receipt_hash_label),
+                            value = receipt.answersSha256Hex,
+                            mono = true,
+                        )
                         ReceiptRow(
                             label = stringResource(R.string.receipt_signature_label),
                             value = receipt.signature,
@@ -259,12 +308,15 @@ private fun ReceiptRow(
 private fun writeReceiptToUri(context: Context, uri: Uri, receipt: SubmissionReceipt) {
     val content = buildString {
         appendLine("ExamMaker Submission Receipt")
+        appendLine("Verification Status: ${receipt.verificationStatus.name}")
         appendLine("Receipt ID: ${receipt.receiptId}")
+        appendLine("Submission ID: ${receipt.submissionId}")
         appendLine("Verification Code: ${receipt.verificationShortCode}")
         appendLine("Student: ${receipt.studentName} (${receipt.studentId})")
         appendLine("Exam: ${receipt.examTitle} (${receipt.examId})")
         appendLine("Answered: ${receipt.answeredCount}/${receipt.totalQuestions}")
         appendLine("Server Timestamp (ms): ${receipt.submittedAtServerMs}")
+        appendLine("Answers SHA-256: ${receipt.answersSha256Hex}")
         appendLine("Signature: ${receipt.signature}")
     }
     runCatching {
@@ -281,6 +333,7 @@ private fun ReceiptScreenPreview() {
         ReceiptScreen(
             receipt = SubmissionReceipt(
                 receiptId = "RCPT-A1B2C3D4",
+                submissionId = "SUB-11223344",
                 examId = "exam_bio_101",
                 sessionId = "sess_S1001",
                 studentId = "S1001",
@@ -289,9 +342,12 @@ private fun ReceiptScreenPreview() {
                 submittedAtServerMs = 1_765_500_000_000L,
                 answeredCount = 4,
                 totalQuestions = 4,
-                signature = "SIG-9A8B7C6D5E4F3A2B1C0D9E8F7A6B5C4D",
-                verificationShortCode = "482-915",
+                answersSha256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                signature = "SIM-UNVERIFIED-9A8B7C6D5E4F3A2B",
+                verificationShortCode = "K7M2-QX4P",
+                verificationStatus = ReceiptVerificationStatus.UNVERIFIED_SIMULATOR,
             ),
+            onMarkReceiptSaved = {},
             onDone = {},
         )
     }

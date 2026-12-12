@@ -4,12 +4,12 @@ import com.example.core.data.ExamRepository
 import com.example.core.data.PersistedSubmissionState
 import com.example.core.model.AnswerPayload
 import com.example.core.model.ExamServerEndpoint
+import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.SaveState
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
 import com.example.core.network.FakeExamServer
-import com.example.core.security.PayloadCrypto
 import com.example.core.time.ServerClock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -19,13 +19,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-
-private class SubmitTestCrypto : PayloadCrypto {
-    override val isHardwareKeystoreBacked: Boolean = false
-    override fun encrypt(plaintext: String): String = "ENC:$plaintext"
-    override fun decrypt(ciphertext: String): String? =
-        if (ciphertext.startsWith("ENC:")) ciphertext.removePrefix("ENC:") else null
-}
 
 class SubmissionStateMachineTest {
 
@@ -43,18 +36,18 @@ class SubmissionStateMachineTest {
         repo = ExamRepository(
             dao = dao,
             serverApi = server,
-            crypto = SubmitTestCrypto(),
+            crypto = TestPayloadCrypto(),
             serverClock = ServerClock(elapsedRealtimeMs = { 10_000L }, wallClockMs = { 1_000_000L }),
         )
 
         val login = repo.login(endpoint, "S1001", "1234") as StudentLoginResult.RosterMatch
         token = login.sessionToken
-        repo.confirmIdentityAndLoadExam(endpoint, login, confirmed = true)
+        repo.confirmIdentityAndLoadExam(endpoint, login, confirmed = true).getOrThrow()
     }
 
     @Test
-    fun `network drop during submit transitions to submission pending and never submitted`() = runTest {
-        repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "b"))
+    fun `network drop during submit transitions to pending, then confirms with unverified simulator receipt and retains only encrypted receipt`() = runTest {
+        repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "b")).getOrThrow()
         server.updateConfig { it.copy(dropOnSubmit = true) }
 
         val result = repo.submitExam()
@@ -76,12 +69,35 @@ class SubmissionStateMachineTest {
         val confirmed = repo.submitExam()
         assertTrue(confirmed is SubmissionResult.Confirmed)
         assertEquals(SaveState.SUBMITTED, repo.syncStatusFlow.first().overallSaveState)
-        assertNotNull(repo.confirmedReceipt.value)
 
-        // Exam data must be wiped from local storage after confirmed submission
+        val receipt = repo.confirmedReceipt.value
+        assertNotNull(receipt)
+        assertEquals(ReceiptVerificationStatus.UNVERIFIED_SIMULATOR, receipt?.verificationStatus)
+        assertEquals(64, receipt?.answersSha256Hex?.length)
+        assertTrue(receipt?.submissionId?.isNotBlank() == true)
+
+        // Exam data must be wiped from local storage after confirmed submission (Q12)
         assertEquals(0, dao.getAnswersSnapshot().size)
         assertEquals(0, dao.getUnacknowledgedEvents().size)
         assertNull(dao.getSession())
+
+        // Encrypted receipt-only retention survives for My Receipts list
+        val retainedReceipts = repo.savedReceiptsFlow.first()
+        assertEquals(1, retainedReceipts.size)
+        assertEquals(receipt?.receiptId, retainedReceipts.first().receipt.receiptId)
+
+        repo.markReceiptSaved(receipt!!.receiptId)
+        assertTrue(repo.savedReceiptsFlow.first().first().markedSavedByStudent)
+
+        repo.deleteSavedReceipt(receipt.receiptId)
+        assertEquals(0, repo.savedReceiptsFlow.first().size)
+    }
+
+    @Test
+    fun `server-ended exam finalizes submission cleanly with serverFinalized flag`() = runTest {
+        repo.saveAnswerLocally("exam_bio_101", "sess", "q_3", AnswerPayload(booleanAnswer = true)).getOrThrow()
+        val confirmed = repo.submitExam(serverFinalized = true) as SubmissionResult.Confirmed
+        assertTrue(confirmed.receipt.serverFinalized)
     }
 
     @Test

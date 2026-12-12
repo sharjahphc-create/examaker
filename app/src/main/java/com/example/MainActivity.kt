@@ -66,6 +66,10 @@ class MainActivity : ComponentActivity() {
                             onConnectManual = viewModel::onConnectManual,
                             onQrScanned = viewModel::onQrCodeScanned,
                             onVerificationConfirmed = viewModel::confirmVerificationCode,
+                            onOpenMyReceipts = viewModel::openMyReceiptsDialog,
+                            onDismissMyReceipts = viewModel::dismissMyReceiptsDialog,
+                            onOpenSavedReceipt = viewModel::openSavedReceipt,
+                            onDeleteSavedReceipt = viewModel::deleteSavedReceipt,
                             onDismissError = viewModel::dismissError,
                         )
                     }
@@ -101,9 +105,10 @@ class MainActivity : ComponentActivity() {
                             onSelectQuestion = viewModel::selectQuestion,
                             onDiscreteAnswer = viewModel::saveDiscreteAnswer,
                             onShortAnswerChanged = viewModel::updateShortAnswer,
+                            onClearAnswer = viewModel::clearAnswer,
                             onOpenReview = viewModel::openReviewDialog,
                             onDismissReview = viewModel::dismissReviewDialog,
-                            onSubmitExam = viewModel::submitExam,
+                            onSubmitExam = { viewModel.submitExam(false) },
                             onOpenSyncDetails = viewModel::openSyncDetailsDialog,
                             onDismissSyncDetails = viewModel::dismissSyncDetailsDialog,
                             onRetrySync = viewModel::triggerManualSync,
@@ -118,6 +123,7 @@ class MainActivity : ComponentActivity() {
                         uiState.receipt?.let { receipt ->
                             ReceiptScreen(
                                 receipt = receipt,
+                                onMarkReceiptSaved = viewModel::markReceiptSaved,
                                 onDone = viewModel::finishAndReturnHome,
                             )
                         }

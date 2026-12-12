@@ -4,10 +4,13 @@ import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
 import com.example.core.network.CertificatePinResult
 import com.example.core.network.FakeExamServer
+import com.example.core.network.QrParseResult
 import com.example.core.network.QrPayloadParser
 import com.example.core.network.TodoStubCertificatePinVerifier
+import com.example.core.network.VerificationCodeGenerator
 import com.example.core.time.ServerClock
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -16,40 +19,65 @@ import org.junit.Test
 class QrAndClockUnitTest {
 
     @Test
-    fun `qr parser parses exammaker uri and json payloads`() {
+    fun `qr parser parses canonical Q1 uri and test json payloads`() {
         val uriEndpoint = QrPayloadParser.parse(FakeExamServer.SAMPLE_QR_PAYLOAD)
         assertNotNull(uriEndpoint)
         assertEquals("192.168.1.40", uriEndpoint?.host)
         assertEquals(8443, uriEndpoint?.port)
         assertEquals("BIO-101", uriEndpoint?.joinCode)
         assertEquals(FakeExamServer.EXPECTED_FINGERPRINT, uriEndpoint?.certFingerprint)
+        assertEquals(FakeExamServer.SAMPLE_PUBLIC_KEY_B64U, uriEndpoint?.receiptPublicKeyBase64Url)
+        assertEquals(1, uriEndpoint?.qrVersion)
         assertTrue(uriEndpoint?.joinedViaQr == true)
 
+        val validFpUpper = FakeExamServer.EXPECTED_FINGERPRINT.uppercase()
         val jsonEndpoint = QrPayloadParser.parse(
-            """{"host":"10.0.0.5","port":9443,"joinCode":"CHEM-2","fingerprint":"SHA256:ABCD"}"""
+            """{"v":1,"host":"10.0.0.5","port":9443,"joinCode":"CHEM-2","fingerprint":"$validFpUpper","pk":"abc123"}"""
         )
         assertNotNull(jsonEndpoint)
         assertEquals("10.0.0.5", jsonEndpoint?.host)
         assertEquals(9443, jsonEndpoint?.port)
         assertEquals("CHEM-2", jsonEndpoint?.joinCode)
-        assertEquals("SHA256:ABCD", jsonEndpoint?.certFingerprint)
+        assertEquals(FakeExamServer.EXPECTED_FINGERPRINT, jsonEndpoint?.certFingerprint)
+        assertEquals("abc123", jsonEndpoint?.receiptPublicKeyBase64Url)
     }
 
     @Test
-    fun `qr parser rejects invalid ports and blank fields`() {
+    fun `qr parser rejects unknown versions, non-64-hex fingerprints, and invalid inputs`() {
+        val futureVersion = QrPayloadParser.parseResult(
+            "exammaker://join?v=99&host=192.168.1.40&port=8443&code=BIO-101&fp=${FakeExamServer.EXPECTED_FINGERPRINT}"
+        )
+        assertTrue(futureVersion is QrParseResult.UnsupportedVersion)
+
+        val badFp = QrPayloadParser.parseResult(
+            "exammaker://join?v=1&host=192.168.1.40&port=8443&code=BIO-101&fp=not-hex"
+        )
+        assertTrue(badFp is QrParseResult.InvalidFormat)
+
         assertNull(QrPayloadParser.validateManual("", "8443", "BIO-101"))
         assertNull(QrPayloadParser.validateManual("192.168.1.10", "99999", "BIO-101"))
         assertNull(QrPayloadParser.parse("https://not-exammaker.example.com"))
     }
 
     @Test
-    fun `stub certificate verifier flags mismatched fingerprints`() {
+    fun `verification code generator matches Q3 8-char Base32 format and changes on different certs`() {
+        val code1 = VerificationCodeGenerator.compute("BIO-101", FakeExamServer.EXPECTED_FINGERPRINT)
+        val code1UpperFp = VerificationCodeGenerator.compute("BIO-101", FakeExamServer.EXPECTED_FINGERPRINT.uppercase())
+        val codeDifferentCert = VerificationCodeGenerator.compute("BIO-101", FakeExamServer.MISMATCHED_FINGERPRINT)
+
+        assertTrue(Regex("^[A-Z2-7]{4}-[A-Z2-7]{4}$").matches(code1))
+        assertEquals(code1, code1UpperFp)
+        assertNotEquals(code1, codeDifferentCert)
+    }
+
+    @Test
+    fun `stub certificate verifier compares SPKI hex case-insensitively and flags mismatches`() {
         val verifier = TodoStubCertificatePinVerifier()
         val endpoint = ExamServerEndpoint(
             host = "192.168.1.40",
             port = 8443,
             joinCode = "BIO-101",
-            certFingerprint = FakeExamServer.EXPECTED_FINGERPRINT,
+            certFingerprint = FakeExamServer.EXPECTED_FINGERPRINT.uppercase(),
             joinedViaQr = true,
         )
 

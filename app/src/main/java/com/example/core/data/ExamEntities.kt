@@ -73,3 +73,17 @@ data class SessionStateEntity(
     val nextSequenceNumber: Long = 1L,
     val identityConfirmed: Boolean = false,
 )
+
+/**
+ * Stores ONLY the encrypted submission receipt (no questions or answers) for up to 7 days
+ * or until the student saves/deletes it (DECISIONS.md Q12).
+ */
+@Entity(tableName = "saved_receipts")
+data class SavedReceiptEntity(
+    @PrimaryKey val receiptId: String,
+    val examId: String,
+    val encryptedReceiptJson: String,
+    val savedAtMs: Long,
+    val expiresAtMs: Long,
+    val markedSavedByStudent: Boolean = false,
+)

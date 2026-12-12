@@ -10,8 +10,9 @@ import androidx.room.RoomDatabase
         LocalAnswerEntity::class,
         QueuedEventEntity::class,
         SessionStateEntity::class,
+        SavedReceiptEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class ExamDatabase : RoomDatabase() {
@@ -27,7 +28,10 @@ abstract class ExamDatabase : RoomDatabase() {
                     context.applicationContext,
                     ExamDatabase::class.java,
                     "exammaker_student.db",
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

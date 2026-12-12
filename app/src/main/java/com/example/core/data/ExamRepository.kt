@@ -9,12 +9,14 @@ import com.example.core.model.JsonSerialization
 import com.example.core.model.ObservableEvent
 import com.example.core.model.ObservableEventType
 import com.example.core.model.SaveState
+import com.example.core.model.SavedReceiptRecord
 import com.example.core.model.ServerConnectionResult
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
 import com.example.core.network.ExamServerApi
+import com.example.core.security.CryptoUnavailableException
 import com.example.core.security.PayloadCrypto
 import com.example.core.security.SafeLogger
 import com.example.core.time.ExamClockSnapshot
@@ -24,11 +26,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import kotlin.math.min
+import kotlin.math.roundToLong
+import kotlin.random.Random
 
 data class RestoredSession(
     val endpoint: ExamServerEndpoint,
@@ -49,7 +53,8 @@ data class SyncStatusSnapshot(
 
 /**
  * Coordinates local-first Room persistence, ordered answer event queueing,
- * idempotent retries, heartbeat/resync, submission state machine, and post-submission cleanup.
+ * idempotent retries with jittered backoff, heartbeat/resync, submission state machine,
+ * fail-closed Keystore encryption, and post-submission cleanup.
  */
 class ExamRepository(
     private val dao: ExamDao,
@@ -57,7 +62,13 @@ class ExamRepository(
     private val crypto: PayloadCrypto,
     val serverClock: ServerClock = ServerClock(),
     private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
+    private val jitterFactorProvider: () -> Double = { Random.nextDouble(-0.20, 0.20) },
 ) {
+    companion object {
+        const val DEFAULT_HEARTBEAT_INTERVAL_MS = 10_000L
+        const val RECEIPT_RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
+    }
+
     private val sequenceMutex = Mutex()
     private val flushMutex = Mutex()
     private val submitMutex = Mutex()
@@ -74,14 +85,31 @@ class ExamRepository(
     val confirmedReceipt: StateFlow<SubmissionReceipt?> = _confirmedReceipt.asStateFlow()
 
     val answersFlow: Flow<Map<String, Pair<AnswerPayload, SaveState>>> =
-        dao.observeAnswers().combine(MutableStateFlow(Unit)) { entities, _ ->
+        dao.observeAnswers().map { entities ->
             entities.mapNotNull { entity ->
-                val decrypted = crypto.decrypt(entity.encryptedPayload) ?: return@mapNotNull null
+                val decrypted = runCatching { crypto.decrypt(entity.encryptedPayload) }.getOrNull()
+                    ?: return@mapNotNull null
                 val payload = JsonSerialization.fromJson<AnswerPayload>(decrypted) ?: return@mapNotNull null
                 val state = runCatching { SaveState.valueOf(entity.saveState) }
                     .getOrDefault(SaveState.SAVED_ON_DEVICE)
                 entity.questionId to (payload to state)
             }.toMap()
+        }
+
+    val savedReceiptsFlow: Flow<List<SavedReceiptRecord>> =
+        dao.observeSavedReceipts(timeProviderMs()).map { entities ->
+            entities.mapNotNull { entity ->
+                val decrypted = runCatching { crypto.decrypt(entity.encryptedReceiptJson) }.getOrNull()
+                    ?: return@mapNotNull null
+                val receipt = JsonSerialization.fromJson<SubmissionReceipt>(decrypted)
+                    ?: return@mapNotNull null
+                SavedReceiptRecord(
+                    receipt = receipt,
+                    savedAtMs = entity.savedAtMs,
+                    expiresAtMs = entity.expiresAtMs,
+                    markedSavedByStudent = entity.markedSavedByStudent,
+                )
+            }
         }
 
     val syncStatusFlow: Flow<SyncStatusSnapshot> = combine(
@@ -97,7 +125,6 @@ class ExamRepository(
             PersistedSubmissionState.SUBMISSION_PENDING -> SaveState.SUBMISSION_PENDING
             PersistedSubmissionState.NOT_SUBMITTED -> when {
                 isSyncing -> SaveState.SYNCING
-                !isConnected && pendingEvents.isNotEmpty() -> SaveState.NOT_CONNECTED
                 !isConnected -> SaveState.NOT_CONNECTED
                 pendingEvents.isNotEmpty() -> SaveState.SAVED_ON_DEVICE
                 else -> SaveState.SAVED_ON_SERVER
@@ -108,7 +135,7 @@ class ExamRepository(
             pendingEventCount = pendingEvents.size,
             isConnected = isConnected,
             lastSyncErrorCode = errorCode,
-            backoffDelayMs = computeBackoffMs(consecutiveFailures),
+            backoffDelayMs = computeBackoffMs(consecutiveFailures, applyJitter = false),
         )
     }
 
@@ -138,8 +165,22 @@ class ExamRepository(
             return Result.success(null)
         }
 
+        // Fail closed before fetching/storing exam if Android Keystore is unavailable (DECISIONS.md §6.2)
+        if (!crypto.isKeystoreReady()) {
+            return Result.failure(CryptoUnavailableException("ERR-CRYPTO-KEYSTORE"))
+        }
+
         val examResult = serverApi.fetchExam(loginMatch.sessionToken)
         val exam = examResult.getOrElse { return Result.failure(it) }
+
+        val encryptedToken: String
+        val encryptedExam: String
+        try {
+            encryptedToken = crypto.encrypt(loginMatch.sessionToken)
+            encryptedExam = crypto.encrypt(JsonSerialization.toJson(exam))
+        } catch (e: CryptoUnavailableException) {
+            return Result.failure(e)
+        }
 
         cachedSessionToken = loginMatch.sessionToken
         sequenceMutex.withLock {
@@ -162,10 +203,10 @@ class ExamRepository(
                 endpointJson = JsonSerialization.toJson(endpoint),
                 studentId = loginMatch.studentId,
                 studentName = loginMatch.displayName,
-                encryptedSessionToken = crypto.encrypt(loginMatch.sessionToken),
+                encryptedSessionToken = encryptedToken,
                 examId = exam.examId,
                 sessionId = exam.sessionId,
-                encryptedExamJson = crypto.encrypt(JsonSerialization.toJson(exam)),
+                encryptedExamJson = encryptedExam,
                 serverTimeAtSyncMs = snapshot.serverNowMs,
                 elapsedAtSyncMs = serverClock.currentAnchorElapsedMs(),
                 serverOffsetMs = snapshot.serverOffsetMs,
@@ -181,15 +222,27 @@ class ExamRepository(
         return Result.success(exam)
     }
 
-    suspend fun restoreSessionIfPresent(): RestoredSession? {
+    suspend fun restoreSessionIfPresent(): Result<RestoredSession?> {
+        dao.pruneExpiredReceipts(timeProviderMs())
         dao.resetInFlightEventsToPending()
-        val session = dao.getSession() ?: return null
-        if (!session.identityConfirmed) return null
+        val session = dao.getSession() ?: return Result.success(null)
+        if (!session.identityConfirmed) return Result.success(null)
 
-        val endpoint = JsonSerialization.fromJson<ExamServerEndpoint>(session.endpointJson) ?: return null
-        val examJson = crypto.decrypt(session.encryptedExamJson) ?: return null
-        val exam = JsonSerialization.fromJson<ExamPackage>(examJson) ?: return null
-        val token = crypto.decrypt(session.encryptedSessionToken) ?: return null
+        val endpoint = JsonSerialization.fromJson<ExamServerEndpoint>(session.endpointJson)
+            ?: return Result.success(null)
+
+        val examJson = try {
+            crypto.decrypt(session.encryptedExamJson)
+        } catch (e: CryptoUnavailableException) {
+            return Result.failure(e)
+        } ?: return Result.success(null)
+
+        val exam = JsonSerialization.fromJson<ExamPackage>(examJson) ?: return Result.success(null)
+        val token = try {
+            crypto.decrypt(session.encryptedSessionToken)
+        } catch (e: CryptoUnavailableException) {
+            return Result.failure(e)
+        } ?: return Result.success(null)
 
         cachedSessionToken = token
         sequenceMutex.withLock {
@@ -210,29 +263,35 @@ class ExamRepository(
                 .getOrDefault(ExamStatus.ACTIVE),
         )
 
-        return RestoredSession(
-            endpoint = endpoint,
-            studentId = session.studentId,
-            studentName = session.studentName,
-            exam = exam,
-            submissionState = persistedSub,
-            identityConfirmed = session.identityConfirmed,
+        return Result.success(
+            RestoredSession(
+                endpoint = endpoint,
+                studentId = session.studentId,
+                studentName = session.studentName,
+                exam = exam,
+                submissionState = persistedSub,
+                identityConfirmed = session.identityConfirmed,
+            )
         )
     }
 
     /**
      * Saves answer locally in Room FIRST inside an atomic transaction alongside
-     * the queued AnswerEvent, so process death or offline disconnect never loses work.
+     * the queued AnswerEvent. Fails closed if Keystore encryption fails.
      */
     suspend fun saveAnswerLocally(
         examId: String,
         sessionId: String,
         questionId: String,
         payload: AnswerPayload,
-    ): AnswerEvent {
+    ): Result<AnswerEvent> {
         val now = timeProviderMs()
         val payloadJson = JsonSerialization.toJson(payload)
-        val encrypted = crypto.encrypt(payloadJson)
+        val encrypted = try {
+            crypto.encrypt(payloadJson)
+        } catch (e: CryptoUnavailableException) {
+            return Result.failure(e)
+        }
         val eventId = UUID.randomUUID().toString()
 
         val seq = sequenceMutex.withLock {
@@ -265,17 +324,33 @@ class ExamRepository(
         )
         dao.saveAnswerAndEnqueueEvent(answerEntity, queuedEntity, seq + 1L)
 
-        return AnswerEvent(
-            eventId = eventId,
-            examId = examId,
-            sessionId = sessionId,
-            questionId = questionId,
-            payloadJson = payloadJson,
-            sequenceNumber = seq,
-            clientTimestampMs = now,
-            schemaVersion = AnswerEvent.CURRENT_SCHEMA_VERSION,
+        return Result.success(
+            AnswerEvent(
+                eventId = eventId,
+                examId = examId,
+                sessionId = sessionId,
+                questionId = questionId,
+                payloadJson = payloadJson,
+                sequenceNumber = seq,
+                clientTimestampMs = now,
+                schemaVersion = AnswerEvent.CURRENT_SCHEMA_VERSION,
+            )
         )
     }
+
+    /**
+     * Emits an explicit cleared event (DECISIONS.md Q9) rather than relying on empty strings.
+     */
+    suspend fun clearAnswerLocally(
+        examId: String,
+        sessionId: String,
+        questionId: String,
+    ): Result<AnswerEvent> = saveAnswerLocally(
+        examId = examId,
+        sessionId = sessionId,
+        questionId = questionId,
+        payload = AnswerPayload(isCleared = true),
+    )
 
     /**
      * Sends queued events strictly in ascending [QueuedEventEntity.sequenceNumber] order.
@@ -293,9 +368,9 @@ class ExamRepository(
         _isSyncing.value = true
         try {
             for (entity in pending) {
-                val payloadJson = crypto.decrypt(entity.encryptedPayload)
+                val payloadJson = runCatching { crypto.decrypt(entity.encryptedPayload) }.getOrNull()
                 if (payloadJson == null) {
-                    SafeLogger.warn("Failed to decrypt queued event ${entity.eventId}")
+                    SafeLogger.warn("Unable to decrypt queued answer event")
                     continue
                 }
                 val attemptMs = timeProviderMs()
@@ -452,9 +527,10 @@ class ExamRepository(
      * Submits the exam using a durable idempotencyKey.
      * Transitions to [PersistedSubmissionState.SUBMISSION_PENDING] on any network drop,
      * never [PersistedSubmissionState.SUBMITTED] until a signed receipt arrives.
-     * Deletes all exam content, answers, and queue rows after confirmed submission.
+     * Deletes all exam questions, answers, and queue rows immediately on confirmation,
+     * retaining only the encrypted receipt for up to 7 days (DECISIONS.md Q12).
      */
-    suspend fun submitExam(): SubmissionResult = submitMutex.withLock {
+    suspend fun submitExam(serverFinalized: Boolean = false): SubmissionResult = submitMutex.withLock {
         val token = cachedSessionToken
             ?: return@withLock SubmissionResult.ServerRejected("ERR-NO-SESSION", "No active exam session.")
         val session = dao.getSession()
@@ -481,6 +557,7 @@ class ExamRepository(
                 sessionId = session.sessionId,
                 idempotencyKey = idempotencyKey,
                 finalSequenceNumber = finalSeq,
+                serverFinalized = serverFinalized,
             ),
         )
 
@@ -488,7 +565,9 @@ class ExamRepository(
             is SubmissionResult.Confirmed -> {
                 _confirmedReceipt.value = result.receipt
                 _submissionState.value = PersistedSubmissionState.SUBMITTED
-                // Requirement 10: Delete exam data from the device after confirmed submission
+                // Persist ONLY the encrypted receipt (no questions/answers) for Q12 retention
+                persistReceiptSafely(result.receipt)
+                // Delete exam questions, answers, queue, and session credentials immediately
                 dao.wipeExamDataAfterSubmission()
                 cachedSessionToken = null
             }
@@ -505,6 +584,31 @@ class ExamRepository(
             }
         }
         result
+    }
+
+    private suspend fun persistReceiptSafely(receipt: SubmissionReceipt) {
+        val now = timeProviderMs()
+        runCatching {
+            val encrypted = crypto.encrypt(JsonSerialization.toJson(receipt))
+            dao.upsertSavedReceipt(
+                SavedReceiptEntity(
+                    receiptId = receipt.receiptId,
+                    examId = receipt.examId,
+                    encryptedReceiptJson = encrypted,
+                    savedAtMs = now,
+                    expiresAtMs = now + RECEIPT_RETENTION_MS,
+                    markedSavedByStudent = false,
+                )
+            )
+        }
+    }
+
+    suspend fun markReceiptSaved(receiptId: String) {
+        dao.markReceiptSaved(receiptId)
+    }
+
+    suspend fun deleteSavedReceipt(receiptId: String) {
+        dao.deleteSavedReceipt(receiptId)
     }
 
     suspend fun reportObservableEvent(type: ObservableEventType, detail: String? = null) {
@@ -525,9 +629,18 @@ class ExamRepository(
         dao.wipeExamDataAfterSubmission()
     }
 
-    fun computeBackoffMs(failures: Int): Long {
-        if (failures <= 0) return 1000L
-        val shift = min(failures - 1, 5)
-        return min(30_000L, 1000L * (1L shl shift))
+    /**
+     * Exponential backoff: 1s doubling to 30s ceiling with +/-20% jitter (DECISIONS.md Q8).
+     */
+    fun computeBackoffMs(failures: Int, applyJitter: Boolean = true): Long {
+        val base = if (failures <= 0) {
+            1000L
+        } else {
+            val shift = min(failures - 1, 5)
+            min(30_000L, 1000L * (1L shl shift))
+        }
+        if (!applyJitter) return base
+        val jitter = jitterFactorProvider().coerceIn(-0.20, 0.20)
+        return (base * (1.0 + jitter)).roundToLong().coerceIn(800L, 36_000L)
     }
 }

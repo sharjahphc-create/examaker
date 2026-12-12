@@ -6,7 +6,6 @@ import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.SaveState
 import com.example.core.model.StudentLoginResult
 import com.example.core.network.FakeExamServer
-import com.example.core.security.PayloadCrypto
 import com.example.core.time.ServerClock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -16,13 +15,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-
-private class SaveStateTestCrypto : PayloadCrypto {
-    override val isHardwareKeystoreBacked: Boolean = false
-    override fun encrypt(plaintext: String): String = "ENC:$plaintext"
-    override fun decrypt(ciphertext: String): String? =
-        if (ciphertext.startsWith("ENC:")) ciphertext.removePrefix("ENC:") else null
-}
 
 class SaveStateTransitionsTest {
 
@@ -39,12 +31,12 @@ class SaveStateTransitionsTest {
         repo = ExamRepository(
             dao = dao,
             serverApi = server,
-            crypto = SaveStateTestCrypto(),
+            crypto = TestPayloadCrypto(),
             serverClock = ServerClock(elapsedRealtimeMs = { 10_000L }, wallClockMs = { 1_000_000L }),
         )
 
         val login = repo.login(endpoint, "S1001", "1234") as StudentLoginResult.RosterMatch
-        repo.confirmIdentityAndLoadExam(endpoint, login, confirmed = true)
+        repo.confirmIdentityAndLoadExam(endpoint, login, confirmed = true).getOrThrow()
     }
 
     @Test
@@ -53,7 +45,7 @@ class SaveStateTransitionsTest {
         assertEquals(SaveState.SAVED_ON_SERVER, repo.syncStatusFlow.first().overallSaveState)
 
         // 2. Save locally first -> SAVED_ON_DEVICE
-        repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "b"))
+        repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "b")).getOrThrow()
         assertEquals(SaveState.SAVED_ON_DEVICE, repo.syncStatusFlow.first().overallSaveState)
 
         // 3. Offline flush -> NOT_CONNECTED

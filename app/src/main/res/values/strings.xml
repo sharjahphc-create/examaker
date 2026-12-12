@@ -38,9 +38,17 @@
     <string name="join_qr_demo_fill">Load sample classroom QR</string>
     <string name="join_verification_title">Verify classroom server</string>
     <string name="join_verification_body">Confirm that this short verification code matches the code shown on your teacher\'s screen:</string>
+    <string name="join_verification_weaker_warning">Typed-address verification is weaker than scanning the QR code. High-security exams require the QR code.</string>
     <string name="join_verification_confirm">Code matches</string>
     <string name="join_verification_mismatch">Code does not match</string>
-    <string name="join_pinning_todo_note">Certificate pinning interface active (Milestone 1 stub verifier — full TLS pinning in next milestone).</string>
+    <string name="join_pinning_todo_note">Certificate pinning interface active (Milestone 1 stub verifier — real TLS SPKI pinning in Milestone 2).</string>
+
+    <!-- My Receipts -->
+    <string name="my_receipts_button">My receipts (%1$d)</string>
+    <string name="my_receipts_title">My receipts</string>
+    <string name="my_receipts_subtitle">Encrypted receipts kept for up to 7 days until saved. No exam questions or answers are stored.</string>
+    <string name="my_receipts_saved_tag">Saved</string>
+    <string name="my_receipts_delete">Delete</string>
 
     <!-- Join Errors -->
     <string name="error_cert_mismatch">This is not the expected exam server. Ask your teacher.</string>
@@ -58,13 +66,14 @@
     <string name="login_submit_button">Sign in</string>
     <string name="login_signing_in">Checking roster…</string>
     <string name="login_invalid_credentials">Student ID or PIN was not recognized. Check your details or ask your teacher.</string>
+    <string name="login_account_locked">Please ask your teacher for help.</string>
     <string name="login_empty_fields">Enter both your Student ID and PIN.</string>
     <string name="confirm_identity_question">Hi %1$s, is this you?</string>
     <string name="confirm_identity_detail">Student ID: %1$s</string>
     <string name="confirm_identity_yes">Yes, continue to exam</string>
     <string name="confirm_identity_not_me">Not me</string>
-    <string name="not_me_reported_title">Teacher alerted</string>
-    <string name="not_me_reported_body">We notified your teacher that this name did not match your Student ID. Please wait for your teacher\'s help before signing in again.</string>
+    <string name="not_me_reported_title">Identity check cancelled</string>
+    <string name="not_me_reported_body">Please ask your teacher for help.</string>
 
     <!-- Exam Screen -->
     <string name="exam_practice_badge">Practice mode</string>
@@ -84,6 +93,7 @@
     <string name="exam_type_multi">Multiple select (choose all that apply)</string>
     <string name="exam_type_tf">True or False</string>
     <string name="exam_type_short">Short answer</string>
+    <string name="exam_clear_answer">Clear answer</string>
 
     <!-- Save States -->
     <string name="save_state_saved_device">Saved on device</string>
@@ -100,8 +110,10 @@
 
     <!-- Security & Device Warnings -->
     <string name="flag_secure_blocked_title">Screen protection unavailable</string>
-    <string name="flag_secure_blocked_body">Screen-capture protection (FLAG_SECURE) could not be confirmed on this window. Exam policy requires protection before viewing or answering questions. Ask your teacher for assistance.</string>
+    <string name="flag_secure_blocked_body">Screen-capture protection (FLAG_SECURE) could not be confirmed on this window. Exam policy requires protection before viewing credentials or exam questions. Ask your teacher for assistance.</string>
     <string name="flag_secure_active_label">Screen protected</string>
+    <string name="error_crypto_unavailable_title">Secure storage unavailable</string>
+    <string name="error_crypto_unavailable_body">Android Keystore encryption could not be initialized on this device. Exam data was not stored. Ask your teacher for a supported device.</string>
     <string name="low_battery_warning">Low battery (%1$d%%). Plug in your charger if possible.</string>
     <string name="low_storage_warning">Low device storage (%1$d MB free). Free up space if saving fails.</string>
 
@@ -115,18 +127,23 @@
     <string name="submission_pending_title">Submission pending</string>
     <string name="submission_pending_body">The exam server did not confirm your submission yet because the connection dropped. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission once reconnected.</string>
     <string name="submission_retry_button">Retry submission</string>
-    <string name="exam_ended_by_server_banner">The teacher ended the exam session. Submit now to receive your confirmation receipt.</string>
+    <string name="exam_ended_by_server_banner">Exam ended — confirming your submission…</string>
 
     <!-- Receipt Screen -->
     <string name="receipt_title">Exam submitted</string>
-    <string name="receipt_subtitle">Your signed submission receipt has arrived from the server.</string>
+    <string name="receipt_subtitle">Your submission receipt has arrived from the server.</string>
+    <string name="receipt_unverified_simulator">Unverified (simulator)</string>
+    <string name="receipt_verified_ed25519">Verified (Ed25519)</string>
+    <string name="receipt_verification_failed">Signature check failed</string>
     <string name="receipt_cleanup_notice">All exam questions, answers, and local sync queues have been deleted from this device.</string>
     <string name="receipt_id_label">Receipt ID</string>
+    <string name="receipt_submission_id_label">Submission ID</string>
     <string name="receipt_verification_label">Verification code</string>
     <string name="receipt_student_label">Student</string>
     <string name="receipt_exam_label">Exam</string>
     <string name="receipt_time_label">Server timestamp</string>
     <string name="receipt_answered_label">Recorded answers</string>
+    <string name="receipt_hash_label">Answers SHA-256</string>
     <string name="receipt_signature_label">Server signature</string>
     <string name="receipt_save_file">Save receipt copy</string>
     <string name="receipt_saved_confirmation">Receipt copy saved.</string>
@@ -146,4 +163,5 @@
     <string name="sim_end_exam">End exam from server</string>
     <string name="sim_force_flag_secure_fail">Simulate FLAG_SECURE failure</string>
     <string name="sim_practice_mode">Practice mode exam</string>
+    <string name="sim_fast_heartbeat">Use 5 s demo heartbeat (default 10 s)</string>
 </resources>

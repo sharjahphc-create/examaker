@@ -3,6 +3,7 @@ package com.example
 import com.example.core.data.ExamDao
 import com.example.core.data.LocalAnswerEntity
 import com.example.core.data.QueuedEventEntity
+import com.example.core.data.SavedReceiptEntity
 import com.example.core.data.SessionStateEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,7 @@ class FakeExamDao : ExamDao {
     private val answers = MutableStateFlow<Map<String, LocalAnswerEntity>>(emptyMap())
     private val queue = MutableStateFlow<Map<String, QueuedEventEntity>>(emptyMap())
     private val session = MutableStateFlow<SessionStateEntity?>(null)
+    private val savedReceipts = MutableStateFlow<Map<String, SavedReceiptEntity>>(emptyMap())
 
     override fun observeAnswers(): Flow<List<LocalAnswerEntity>> =
         answers.map { it.values.toList() }
@@ -141,5 +143,39 @@ class FakeExamDao : ExamDao {
 
     override suspend fun clearSession() {
         mutex.withLock { session.value = null }
+    }
+
+    override fun observeSavedReceipts(nowMs: Long): Flow<List<SavedReceiptEntity>> =
+        savedReceipts.map { map ->
+            map.values
+                .filter { it.expiresAtMs > nowMs }
+                .sortedByDescending { it.savedAtMs }
+        }
+
+    override suspend fun upsertSavedReceipt(receipt: SavedReceiptEntity) {
+        mutex.withLock {
+            savedReceipts.value = savedReceipts.value + (receipt.receiptId to receipt)
+        }
+    }
+
+    override suspend fun markReceiptSaved(receiptId: String) {
+        mutex.withLock {
+            val existing = savedReceipts.value[receiptId] ?: return@withLock
+            savedReceipts.value = savedReceipts.value + (
+                receiptId to existing.copy(markedSavedByStudent = true)
+                )
+        }
+    }
+
+    override suspend fun deleteSavedReceipt(receiptId: String) {
+        mutex.withLock {
+            savedReceipts.value = savedReceipts.value - receiptId
+        }
+    }
+
+    override suspend fun pruneExpiredReceipts(nowMs: Long) {
+        mutex.withLock {
+            savedReceipts.value = savedReceipts.value.filterValues { it.expiresAtMs > nowMs }
+        }
     }
 }

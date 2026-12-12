@@ -91,6 +91,7 @@ fun ExamScreen(
     onSelectQuestion: (Int) -> Unit,
     onDiscreteAnswer: (String, AnswerPayload) -> Unit,
     onShortAnswerChanged: (String, String) -> Unit,
+    onClearAnswer: (String) -> Unit,
     onOpenReview: () -> Unit,
     onDismissReview: () -> Unit,
     onSubmitExam: () -> Unit,
@@ -377,7 +378,7 @@ fun ExamScreen(
                     return@Column
                 }
 
-                // Server-ended banner
+                // Server-ended banner (DECISIONS.md Q10: editing locked, auto-confirming submission)
                 if (state.clock.examStatus == ExamStatus.ENDED) {
                     Card(
                         colors = CardDefaults.cardColors(
@@ -390,17 +391,11 @@ fun ExamScreen(
                                 .fillMaxWidth()
                                 .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
                                 text = stringResource(R.string.exam_ended_by_server_banner),
                                 style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(onClick = onOpenReview) {
-                                Text(stringResource(R.string.exam_review_submit))
-                            }
                         }
                     }
                 }
@@ -467,6 +462,7 @@ fun ExamScreen(
                     enabled = state.clock.examStatus == ExamStatus.ACTIVE,
                     onDiscreteAnswer = { payload -> onDiscreteAnswer(currentQuestion.id, payload) },
                     onShortAnswerChanged = { text -> onShortAnswerChanged(currentQuestion.id, text) },
+                    onClearAnswer = { onClearAnswer(currentQuestion.id) },
                 )
 
                 // Quick review link on any question
@@ -626,6 +622,7 @@ private fun QuestionCard(
     enabled: Boolean,
     onDiscreteAnswer: (AnswerPayload) -> Unit,
     onShortAnswerChanged: (String) -> Unit,
+    onClearAnswer: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -795,6 +792,21 @@ private fun QuestionCard(
                     )
                 }
             }
+
+            if (savedAnswer != null && !savedAnswer.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        onClick = onClearAnswer,
+                        enabled = enabled,
+                        modifier = Modifier.testTag("clear_answer_${question.id}"),
+                    ) {
+                        Text(stringResource(R.string.exam_clear_answer))
+                    }
+                }
+            }
         }
     }
 }
@@ -885,6 +897,7 @@ private fun ExamScreenPreview() {
             onSelectQuestion = {},
             onDiscreteAnswer = { _, _ -> },
             onShortAnswerChanged = { _, _ -> },
+            onClearAnswer = {},
             onOpenReview = {},
             onDismissReview = {},
             onSubmitExam = {},

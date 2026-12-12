@@ -101,4 +101,20 @@ interface ExamDao {
         clearQueue()
         clearSession()
     }
+
+    // Encrypted receipt-only retention (DECISIONS.md Q12)
+    @Query("SELECT * FROM saved_receipts WHERE expiresAtMs > :nowMs ORDER BY savedAtMs DESC")
+    fun observeSavedReceipts(nowMs: Long = System.currentTimeMillis()): Flow<List<SavedReceiptEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedReceipt(receipt: SavedReceiptEntity)
+
+    @Query("UPDATE saved_receipts SET markedSavedByStudent = 1 WHERE receiptId = :receiptId")
+    suspend fun markReceiptSaved(receiptId: String)
+
+    @Query("DELETE FROM saved_receipts WHERE receiptId = :receiptId")
+    suspend fun deleteSavedReceipt(receiptId: String)
+
+    @Query("DELETE FROM saved_receipts WHERE expiresAtMs <= :nowMs")
+    suspend fun pruneExpiredReceipts(nowMs: Long)
 }

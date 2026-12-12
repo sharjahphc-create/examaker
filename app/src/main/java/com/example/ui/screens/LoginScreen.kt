@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -101,6 +102,40 @@ fun LoginScreen(
                 modifier = Modifier.widthIn(max = 520.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                if (!state.isWindowFlagSecureActive) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("login_flag_secure_blocked_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Filled.Warning,
+                                    contentDescription = stringResource(R.string.cd_security_warning),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = stringResource(R.string.flag_secure_blocked_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.flag_secure_blocked_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                    return@Column
+                }
+
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     shape = MaterialTheme.shapes.small,
@@ -117,11 +152,7 @@ fun LoginScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (state.isWindowFlagSecureActive) {
-                                stringResource(R.string.flag_secure_active_label)
-                            } else {
-                                stringResource(R.string.flag_secure_blocked_title)
-                            },
+                            text = stringResource(R.string.flag_secure_active_label),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
@@ -219,7 +250,6 @@ fun LoginScreen(
                     }
                 }
 
-                // Helpful Milestone 1 reference for testing against FakeExamServer
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -275,6 +305,30 @@ fun ConfirmIdentityScreen(
                 modifier = Modifier.widthIn(max = 520.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                if (!state.isWindowFlagSecureActive) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.flag_secure_blocked_title),
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.flag_secure_blocked_body),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                    return@Column
+                }
+
                 state.error?.let { err ->
                     ErrorBannerCard(error = err, onDismiss = onDismissError)
                 }

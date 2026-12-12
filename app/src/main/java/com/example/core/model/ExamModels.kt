@@ -30,12 +30,20 @@ enum class ObservableEventType {
     SCREEN_PROTECTION_UNAVAILABLE,
 }
 
+enum class ReceiptVerificationStatus {
+    UNVERIFIED_SIMULATOR,
+    VERIFIED_ED25519,
+    VERIFICATION_FAILED,
+}
+
 data class ExamServerEndpoint(
     val host: String,
     val port: Int,
     val joinCode: String,
     val certFingerprint: String? = null,
     val joinedViaQr: Boolean = false,
+    val qrVersion: Int = 1,
+    val receiptPublicKeyBase64Url: String? = null,
 )
 
 sealed interface ServerConnectionResult {
@@ -43,9 +51,11 @@ sealed interface ServerConnectionResult {
         val serverName: String,
         val verificationCode: String,
         val apiVersion: Int,
+        val minClientApiVersion: Int,
         val examTitle: String,
         val isPracticeMode: Boolean,
         val requiresVerificationConfirmation: Boolean,
+        val receiptPublicKeyBase64Url: String? = null,
     ) : ServerConnectionResult
 
     data class VersionIncompatible(val supportCode: String) : ServerConnectionResult
@@ -63,6 +73,7 @@ sealed interface StudentLoginResult {
     ) : StudentLoginResult
 
     data class InvalidCredentials(val supportCode: String) : StudentLoginResult
+    data class AccountLocked(val supportCode: String) : StudentLoginResult
     data class NetworkError(val supportCode: String) : StudentLoginResult
 }
 
@@ -95,12 +106,15 @@ data class AnswerPayload(
     val selectedOptionIds: List<String> = emptyList(),
     val booleanAnswer: Boolean? = null,
     val textAnswer: String? = null,
+    val isCleared: Boolean = false,
 ) {
     fun isEmpty(): Boolean =
-        selectedOptionId.isNullOrBlank() &&
-            selectedOptionIds.isEmpty() &&
-            booleanAnswer == null &&
-            textAnswer.isNullOrBlank()
+        isCleared || (
+            selectedOptionId.isNullOrBlank() &&
+                selectedOptionIds.isEmpty() &&
+                booleanAnswer == null &&
+                textAnswer.isNullOrBlank()
+            )
 }
 
 data class AnswerEvent(
@@ -144,10 +158,12 @@ data class SubmissionRequest(
     val sessionId: String,
     val idempotencyKey: String,
     val finalSequenceNumber: Long,
+    val serverFinalized: Boolean = false,
 )
 
 data class SubmissionReceipt(
     val receiptId: String,
+    val submissionId: String,
     val examId: String,
     val sessionId: String,
     val studentId: String,
@@ -156,8 +172,18 @@ data class SubmissionReceipt(
     val submittedAtServerMs: Long,
     val answeredCount: Int,
     val totalQuestions: Int,
+    val answersSha256Hex: String,
     val signature: String,
     val verificationShortCode: String,
+    val verificationStatus: ReceiptVerificationStatus = ReceiptVerificationStatus.UNVERIFIED_SIMULATOR,
+    val serverFinalized: Boolean = false,
+)
+
+data class SavedReceiptRecord(
+    val receipt: SubmissionReceipt,
+    val savedAtMs: Long,
+    val expiresAtMs: Long,
+    val markedSavedByStudent: Boolean,
 )
 
 sealed interface SubmissionResult {

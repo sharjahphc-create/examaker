@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,12 +18,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -29,6 +34,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +58,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.model.SavedReceiptRecord
+import com.example.core.model.SubmissionReceipt
 import com.example.core.network.FakeExamServer
 import com.example.ui.ExamUiState
 import com.example.ui.components.ErrorBannerCard
@@ -59,6 +67,8 @@ import com.example.ui.components.NoticeDialog
 import com.example.ui.components.QrScannerDialog
 import com.example.ui.theme.ExamMakerTheme
 import com.example.ui.theme.JetBrainsMonoFamily
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,6 +82,10 @@ fun JoinScreen(
     onConnectManual: () -> Unit,
     onQrScanned: (String) -> Unit,
     onVerificationConfirmed: (Boolean) -> Unit,
+    onOpenMyReceipts: () -> Unit,
+    onDismissMyReceipts: () -> Unit,
+    onOpenSavedReceipt: (SavedReceiptRecord) -> Unit,
+    onDeleteSavedReceipt: (String) -> Unit,
     onDismissError: () -> Unit,
 ) {
     var showQrScanner by rememberSaveable { mutableStateOf(false) }
@@ -92,6 +106,15 @@ fun JoinScreen(
             onAcknowledge = onAcknowledgeNotice,
             onDismiss = onDismissNotice,
             secureWindow = state.requiresScreenProtection,
+        )
+    }
+
+    if (state.showMyReceiptsDialog) {
+        MyReceiptsDialog(
+            receipts = state.savedReceipts,
+            onOpenReceipt = onOpenSavedReceipt,
+            onDeleteReceipt = onDeleteSavedReceipt,
+            onDismiss = onDismissMyReceipts,
         )
     }
 
@@ -124,6 +147,27 @@ fun JoinScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(16.dp),
                         )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.join_verification_weaker_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             },
@@ -253,10 +297,7 @@ fun JoinScreen(
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.outlineVariant,
-                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         TextButton(
@@ -343,6 +384,20 @@ fun JoinScreen(
                     }
                 }
 
+                if (state.savedReceipts.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = onOpenMyReceipts,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("my_receipts_button"),
+                    ) {
+                        Icon(Icons.Filled.ReceiptLong, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.my_receipts_button, state.savedReceipts.size))
+                    }
+                }
+
                 TextButton(
                     onClick = onOpenNotice,
                     modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -354,7 +409,7 @@ fun JoinScreen(
                     text = stringResource(
                         R.string.client_version_label,
                         "1.0",
-                        FakeExamServer.SUPPORTED_API_VERSION,
+                        FakeExamServer.CLIENT_API_VERSION,
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -363,6 +418,83 @@ fun JoinScreen(
             }
         }
     }
+}
+
+@Composable
+private fun MyReceiptsDialog(
+    receipts: List<SavedReceiptRecord>,
+    onOpenReceipt: (SavedReceiptRecord) -> Unit,
+    onDeleteReceipt: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.my_receipts_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.my_receipts_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                receipts.forEach { record ->
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenReceipt(record) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = record.receipt.examTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = record.receipt.receiptId,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                )
+                                Text(
+                                    text = DateFormat.getDateTimeInstance()
+                                        .format(Date(record.receipt.submittedAtServerMs)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (record.markedSavedByStudent) {
+                                    Text(
+                                        text = stringResource(R.string.my_receipts_saved_tag),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { onDeleteReceipt(record.receipt.receiptId) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = stringResource(R.string.my_receipts_delete),
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
 }
 
 @Preview(showBackground = true)
@@ -379,6 +511,10 @@ private fun JoinScreenPreview() {
             onConnectManual = {},
             onQrScanned = {},
             onVerificationConfirmed = {},
+            onOpenMyReceipts = {},
+            onDismissMyReceipts = {},
+            onOpenSavedReceipt = {},
+            onDeleteSavedReceipt = {},
             onDismissError = {},
         )
     }

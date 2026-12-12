@@ -341,6 +341,11 @@ fun SimulatorControlsDialog(
                     onCheckedChange = { v -> onUpdate { it.copy(isPracticeMode = v) } },
                 )
                 SimSwitchRow(
+                    label = stringResource(R.string.sim_fast_heartbeat),
+                    checked = config.useDemoFastHeartbeat,
+                    onCheckedChange = { v -> onUpdate { it.copy(useDemoFastHeartbeat = v) } },
+                )
+                SimSwitchRow(
                     label = stringResource(R.string.sim_pause_exam),
                     checked = config.examStatus == ExamStatus.PAUSED,
                     onCheckedChange = { paused ->

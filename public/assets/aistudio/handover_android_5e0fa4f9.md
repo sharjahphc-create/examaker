@@ -4,7 +4,7 @@
 **Project:** ExamMaker\
 **Companion to:** `handover.md` (Revision 2), which remains the source of
 truth for shared architecture, security, and API behavior\
-**Status:** In progress — Part A Milestone 1 implemented against `FakeExamServer` (JVM unit-tested; not yet device-tested or connected to real host)\
+**Status:** In progress — Part A Milestone 1 + `DECISIONS.md` pre-Milestone 2 prep implemented against `FakeExamServer` (20/20 unit & Room Robolectric tests passing; not yet physical-device tested or connected to real host)\
 **Delivery order:** Student client alongside the Windows host; Android
 host after the Windows host passes its tests (main handover, Phases 3
 and 4)\
@@ -255,13 +255,13 @@ tested in the session report.
 
 **A1 — Student client (Part A)**
 
--   [partial — stub verifier `TODO`; QR + typed verification implemented, real TLS pinning planned] QR join with certificate pinning, typed-address verification code.
--   [implemented] Roster login (ID and PIN), name confirmation, "Not me".
--   [implemented; JVM unit-tested via `FakeExamDao`] Local encrypted storage, answer queue, sync with acknowledgements.
--   [implemented; JVM unit-tested] Save states, countdown from server time, reconnect and heartbeat.
--   [implemented; JVM unit-tested] Submission with signed receipt; cleanup after submission.
--   [implemented; not yet device-tested] `FLAG_SECURE`, protection status, information notice, version check.
--   [partial — practice mode flag and base English accessibility/strings implemented; TalkBack device pass and non-default translations planned] Practice mode support, accessibility, and translations.
+-   [implemented for simulator; real TLS pinning `TODO` for Milestone 2] Canonical `exammaker://join?v=1...` QR join with version rejection, 64-hex SPKI interface, and Q3 SHA-256 Base32 typed-address verification code.
+-   [implemented; JVM unit-tested] Roster login (ID and PIN), name confirmation, `"Not me"` student ID lock + neutral teacher-help message.
+-   [implemented; fail-closed Keystore; SQLite-tested via Room Robolectric + `FakeExamDao`] Local encrypted storage, answer queue, explicit clear events (`Q9`), sync with acknowledgements.
+-   [implemented; JVM unit-tested] Save states, countdown from server time, 10s heartbeat default + ±20% jittered backoff (`Q8`), reconnect resync.
+-   [implemented; JVM + Room unit-tested] Idempotent submission, auto-finalized `ENDED` exams (`Q10`), `"Unverified (simulator)"` receipt label (`Q11`), immediate exam wipe + 7-day encrypted receipt-only list (`Q12`).
+-   [implemented; not yet device-tested] `FLAG_SECURE` enforced from Login onward and re-verified on resume (`Q13`), information notice, Q4 integer API version check.
+-   [partial — practice mode flag and base English accessibility/strings implemented; TalkBack device pass and Q15 translations planned] Practice mode support, accessibility, and translations.
 
 **A2 — Host skeleton (Part B — planned)**
 
@@ -472,6 +472,41 @@ Note: `handover.md` (the shared engine handover) was not attached in this worksp
     -   Student client (Part A): Debug APK builds cleanly; 11/11 JVM unit tests pass; Robolectric blocked offline; no device/UI tests run yet.
     -   Android host (Part B): Not started (planned after Windows host validation).
 -   **Device and capacity evidence:** None yet — no physical Android device or streaming emulator tests executed in Milestone 1 (`(not tested)` in Section 15).
+
+## Session Report — 2026-12-12 (Pre-Milestone 2 `DECISIONS.md` Updates & Hardening)
+
+-   **Completed (Implemented):**
+    -   **Template cleanup & CI (`DECISIONS.md` §6.1, §6.6, §6.7):** Removed unused Google Services / Secrets plugins, Firebase/Gemini entries in `gradle/libs.versions.toml` and Gradle build files, and `.env.example` Gemini key notice. Preserved zero `INTERNET` / `ACCESS_NETWORK_STATE` permissions until Milestone 2. Added `.github/workflows/build.yml` (JDK 21, `:app:testDebugUnitTest`, `:app:assembleDebug`, APK upload).
+    -   **Security hardening (`DECISIONS.md` §6.2, §6.3, §6.5, Q13):** Updated `KeystoreCryptoManager` to fail closed (`CryptoUnavailableException`, no in-memory production fallback), renamed `isKeystoreReady()`, and added `isKeyInsideSecureHardware()` (`KeyInfo`). Moved test crypto strictly into `app/src/test/java/com/example/TestPayloadCrypto.kt`. Removed fake-server token pattern from `SafeLogger`. Extended `FLAG_SECURE` enforcement from `LOGIN` onward (`Login`, `ConfirmIdentity`, `Exam`, `Receipt`) and hard-blocked UI when screen protection cannot be confirmed.
+    -   **Protocol & UX updates (`DECISIONS.md` Q1–Q13):** Canonical `exammaker://join?v=1...&fp=<64 hex>&pk=<base64url>` QR parsing + unknown version rejection; Q3 SHA-256 Base32 verification code (`VerificationCodeGenerator`) with typed-address security disclaimer; Q4 integer API compatibility bounds; Q5 `"Not me"` student ID lock + neutral teacher-help message; Q8 10s default heartbeat and ±20% jittered backoff (`800ms..36s`); Q9 explicit `clearAnswerLocally` (`isCleared = true`); Q10 automatic `serverFinalized` submission on `ExamStatus.ENDED`; Q11 canonical receipt metadata + prominent `"Unverified (simulator)"` badge; Q12 7-day encrypted receipt-only Room table (`SavedReceiptEntity`, v2) and `"My receipts"` viewer on `JoinScreen` while wiping answers/queue/session immediately.
+-   **Completed (Tested):**
+    -   `compile_applet` — **PASSED**.
+    -   Full `./gradlew :app:testDebugUnitTest` — **PASSED (20/20 tests across 7 suites: 0 failures, 0 errors, 0 skipped)**, including `ExamDatabaseRobolectricTest` (real Room/SQLite transactions, queue ordering, wipe, receipt retention/pruning), `ExampleRobolectricTest`, and 18 pure JVM tests (`AnswerQueueAndSyncTest`, `QrAndClockUnitTest`, `SubmissionStateMachineTest`, `SaveStateTransitionsTest`, `ExampleUnitTest`).
+-   **Not completed (Merely Planned / Deferred to Milestone 2+):**
+    -   Real TLS X.509 SPKI pinning (`CertificatePinVerifier` remains `TodoStubCertificatePinVerifier`), real HTTPS/WSS transport replacing `FakeExamServer`, and Ed25519 receipt signature verification (`Q2`, `Q11`).
+    -   Adding `INTERNET` permission (`DECISIONS.md` §6.7 — Milestone 2 only).
+    -   Reconciling provisional `AnswerPayload` JSON keys against `api/openapi.yaml`, attaching `handover.md` & `handover_android_server.md`, confirming Q15 translation languages, and running Section 14 scenarios 1–10 on physical Android hardware.
+    -   Part B (Android server host, Tasks A2–A7).
+-   **Files changed:** See `STATUS.md` Section 5 for the complete exact path list (including new `.github/workflows/build.yml`, `VerificationCodeGenerator.kt`, `TestPayloadCrypto.kt`, `ExamDatabaseRobolectricTest.kt`, plus updated `QUESTIONS.md` and `STATUS.md`).
+-   **Tests run:**
+    -   `compile_applet` → **PASSED**
+    -   `./gradlew :app:testDebugUnitTest` → **PASSED** (20/20 tests across 7 suites)
+-   **Known issues:**
+    -   Certificate pinning and simulator receipt verification remain clearly labeled stubs (`TodoStubCertificatePinVerifier` / `ReceiptVerificationStatus.UNVERIFIED_SIMULATOR`) until Milestone 2.
+    -   Hardware `AndroidKeyStore`, CameraX QR scanning, OS-level `FLAG_SECURE`, and TalkBack/RTL/font-scaling remain untested on physical devices/emulators.
+-   **Security notes:**
+    -   Production Keystore failure now fails closed without writing unencrypted data.
+    -   PINs and session tokens are never logged or placed in URLs; `FLAG_SECURE` covers `LOGIN` through `RECEIPT` and re-checks on resume.
+-   **Decisions made:**
+    -   Followed `DECISIONS.md` Q1–Q13 and Section 6 strictly; moved answered questions out of `QUESTIONS.md` and added a real SQLite Room Robolectric test for CI.
+-   **Next steps:**
+    1.  Attach `handover.md`, `handover_android_server.md`, and `api/openapi.yaml`, and confirm `QUESTIONS.md` Q15 language list.
+    2.  Run GitHub Actions CI (`build.yml`) on push and begin Milestone 2 real TLS/HTTPS/WSS client + Ed25519 verification.
+    3.  Execute Section 14 physical-device checklist items 1–10.
+-   **Build status:**
+    -   Student client (Part A): Compiles cleanly; 20/20 unit + Room Robolectric tests pass; no device/UI tests executed yet.
+    -   Android host (Part B): Not started.
+-   **Device and capacity evidence:** `(not tested)` in Section 15.
 
 ------------------------------------------------------------------------
 

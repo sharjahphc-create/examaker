@@ -3,7 +3,7 @@ package com.example.core.security
 import android.util.Log
 
 /**
- * Redacts sensitive fields before logging. Never logs PINs, session tokens, or answer payloads.
+ * Defensive logging wrapper. Never pass PINs, session tokens, keys, or exam answers to logging.
  */
 object SafeLogger {
     private const val TAG = "ExamMakerStudent"
@@ -17,7 +17,5 @@ object SafeLogger {
     }
 
     fun redact(input: String): String =
-        input
-            .replace(Regex("(?i)(pin|token|password|secret)=[^&\\s,;]+"), "$1=[REDACTED]")
-            .replace(Regex("tok_[A-Za-z0-9\\-]+"), "tok_[REDACTED]")
+        input.replace(Regex("(?i)(pin|token|password|secret)=[^&\\s,;]+"), "$1=[REDACTED]")
 }
