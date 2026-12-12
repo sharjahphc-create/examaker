@@ -1,0 +1,145 @@
+package com.example
+
+import com.example.core.data.ExamDao
+import com.example.core.data.LocalAnswerEntity
+import com.example.core.data.QueuedEventEntity
+import com.example.core.data.SessionStateEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+class FakeExamDao : ExamDao {
+    private val mutex = Mutex()
+    private val answers = MutableStateFlow<Map<String, LocalAnswerEntity>>(emptyMap())
+    private val queue = MutableStateFlow<Map<String, QueuedEventEntity>>(emptyMap())
+    private val session = MutableStateFlow<SessionStateEntity?>(null)
+
+    override fun observeAnswers(): Flow<List<LocalAnswerEntity>> =
+        answers.map { it.values.toList() }
+
+    override suspend fun getAnswersSnapshot(): List<LocalAnswerEntity> =
+        mutex.withLock { answers.value.values.toList() }
+
+    override suspend fun upsertAnswer(answer: LocalAnswerEntity) {
+        mutex.withLock {
+            answers.value = answers.value + (answer.questionId to answer)
+        }
+    }
+
+    override suspend fun updateAnswerSaveState(questionId: String, saveState: String, maxSeq: Long) {
+        mutex.withLock {
+            val current = answers.value[questionId] ?: return@withLock
+            if (current.latestSequenceNumber <= maxSeq) {
+                answers.value = answers.value + (questionId to current.copy(saveState = saveState))
+            }
+        }
+    }
+
+    override suspend fun replaceAnswerSaveState(currentState: String, newState: String) {
+        mutex.withLock {
+            answers.value = answers.value.mapValues { (_, entity) ->
+                if (entity.saveState == currentState) entity.copy(saveState = newState) else entity
+            }
+        }
+    }
+
+    override fun observeUnacknowledgedEvents(acknowledgedStatus: String): Flow<List<QueuedEventEntity>> =
+        queue.map { map ->
+            map.values
+                .filter { it.status != acknowledgedStatus }
+                .sortedBy { it.sequenceNumber }
+        }
+
+    override suspend fun getUnacknowledgedEvents(acknowledgedStatus: String): List<QueuedEventEntity> =
+        mutex.withLock {
+            queue.value.values
+                .filter { it.status != acknowledgedStatus }
+                .sortedBy { it.sequenceNumber }
+        }
+
+    override suspend fun insertEvent(event: QueuedEventEntity) {
+        mutex.withLock {
+            if (!queue.value.containsKey(event.eventId)) {
+                queue.value = queue.value + (event.eventId to event)
+            }
+        }
+    }
+
+    override suspend fun updateEventStatus(eventId: String, status: String, retryCount: Int, attemptMs: Long) {
+        mutex.withLock {
+            val existing = queue.value[eventId] ?: return@withLock
+            queue.value = queue.value + (
+                eventId to existing.copy(
+                    status = status,
+                    retryCount = retryCount,
+                    lastAttemptMs = attemptMs,
+                )
+                )
+        }
+    }
+
+    override suspend fun resetInFlightEventsToPending(pendingStatus: String, inFlightStatus: String) {
+        mutex.withLock {
+            queue.value = queue.value.mapValues { (_, event) ->
+                if (event.status == inFlightStatus) event.copy(status = pendingStatus) else event
+            }
+        }
+    }
+
+    override fun observeSession(): Flow<SessionStateEntity?> = session
+
+    override suspend fun getSession(): SessionStateEntity? = mutex.withLock { session.value }
+
+    override suspend fun upsertSession(session: SessionStateEntity) {
+        mutex.withLock { this.session.value = session }
+    }
+
+    override suspend fun updateNextSequence(nextSeq: Long) {
+        mutex.withLock {
+            session.value = session.value?.copy(nextSequenceNumber = nextSeq)
+        }
+    }
+
+    override suspend fun updateTiming(
+        serverTimeAtSyncMs: Long,
+        elapsedAtSyncMs: Long,
+        serverOffsetMs: Long,
+        deadlineEpochMs: Long,
+        extensionMinutes: Int,
+        examStatus: String,
+    ) {
+        mutex.withLock {
+            session.value = session.value?.copy(
+                serverTimeAtSyncMs = serverTimeAtSyncMs,
+                elapsedAtSyncMs = elapsedAtSyncMs,
+                serverOffsetMs = serverOffsetMs,
+                deadlineEpochMs = deadlineEpochMs,
+                extensionMinutes = extensionMinutes,
+                examStatus = examStatus,
+            )
+        }
+    }
+
+    override suspend fun updateSubmissionState(submissionState: String, idempotencyKey: String?) {
+        mutex.withLock {
+            session.value = session.value?.copy(
+                submissionState = submissionState,
+                idempotencyKey = idempotencyKey,
+            )
+        }
+    }
+
+    override suspend fun clearAnswers() {
+        mutex.withLock { answers.value = emptyMap() }
+    }
+
+    override suspend fun clearQueue() {
+        mutex.withLock { queue.value = emptyMap() }
+    }
+
+    override suspend fun clearSession() {
+        mutex.withLock { session.value = null }
+    }
+}

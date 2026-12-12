@@ -1,0 +1,6 @@
+{
+  "name": "ExamMaker Student",
+  "description": "Offline local-network student exam client for ExamMaker.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

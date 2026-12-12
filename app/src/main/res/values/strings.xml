@@ -1,0 +1,149 @@
+<resources>
+    <string name="app_name">ExamMaker Student</string>
+
+    <!-- General / Common -->
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_simulator_settings">Simulator controls</string>
+    <string name="cd_security_active">Screen protection active</string>
+    <string name="cd_security_warning">Screen protection warning</string>
+    <string name="cd_battery_warning">Low battery warning</string>
+    <string name="cd_storage_warning">Low storage warning</string>
+    <string name="client_version_label">Client v%1$s (API v%2$d)</string>
+    <string name="error_code_format">Support code: %1$s</string>
+    <string name="action_close">Close</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_continue">Continue</string>
+
+    <!-- Notice / Privacy -->
+    <string name="notice_title">Before you begin</string>
+    <string name="notice_body">Your answers are saved securely on this device first and sent to your teacher\'s exam server over the local classroom network.\n\nWhile an exam is active, screen capture is blocked and leaving the app is recorded as an observable event for teacher review. Once your submission is confirmed, all exam questions, answers, and local queues are deleted from this device.</string>
+    <string name="notice_acknowledge">I understand</string>
+    <string name="notice_view_button">Exam privacy &amp; data notice</string>
+
+    <!-- Join Screen -->
+    <string name="join_headline">Join an exam</string>
+    <string name="join_subtitle">Connect to your teacher\'s local exam server using the classroom QR code or server address.</string>
+    <string name="join_scan_qr_button">Scan exam QR code</string>
+    <string name="join_manual_toggle">Enter server address manually</string>
+    <string name="join_host_label">Server address (IP or hostname)</string>
+    <string name="join_port_label">Port</string>
+    <string name="join_code_label">Join code</string>
+    <string name="join_connect_button">Connect to exam server</string>
+    <string name="join_connecting">Connecting to exam server…</string>
+    <string name="join_qr_scanning_title">Point camera at classroom QR code</string>
+    <string name="join_qr_permission_rationale">ExamMaker Student uses the camera only to scan the exam QR code on your teacher\'s screen. If you prefer not to grant camera access, enter the server address manually below.</string>
+    <string name="join_qr_permission_grant">Allow camera for QR scan</string>
+    <string name="join_qr_permission_denied">Camera permission was declined. Use the manual server address form below instead.</string>
+    <string name="join_qr_demo_fill">Load sample classroom QR</string>
+    <string name="join_verification_title">Verify classroom server</string>
+    <string name="join_verification_body">Confirm that this short verification code matches the code shown on your teacher\'s screen:</string>
+    <string name="join_verification_confirm">Code matches</string>
+    <string name="join_verification_mismatch">Code does not match</string>
+    <string name="join_pinning_todo_note">Certificate pinning interface active (Milestone 1 stub verifier — full TLS pinning in next milestone).</string>
+
+    <!-- Join Errors -->
+    <string name="error_cert_mismatch">This is not the expected exam server. Ask your teacher.</string>
+    <string name="error_version_incompatible">Please update ExamMaker before joining.</string>
+    <string name="error_verification_mismatch">The verification code did not match your teacher\'s screen. Check the server address and ask your teacher before trying again.</string>
+    <string name="error_invalid_qr">That QR code is not a valid ExamMaker server link. Ask your teacher or type the server address manually.</string>
+    <string name="error_network_unreachable">Could not reach the exam server on the local network. Check that you are on the classroom Wi-Fi and verify the server address and port.</string>
+    <string name="error_invalid_input">Enter a valid server address, port (1–65535), and join code.</string>
+
+    <!-- Login & Confirm Identity -->
+    <string name="login_headline">Student sign in</string>
+    <string name="login_subtitle">Connected to %1$s</string>
+    <string name="login_student_id_label">Student ID</string>
+    <string name="login_pin_label">PIN</string>
+    <string name="login_submit_button">Sign in</string>
+    <string name="login_signing_in">Checking roster…</string>
+    <string name="login_invalid_credentials">Student ID or PIN was not recognized. Check your details or ask your teacher.</string>
+    <string name="login_empty_fields">Enter both your Student ID and PIN.</string>
+    <string name="confirm_identity_question">Hi %1$s, is this you?</string>
+    <string name="confirm_identity_detail">Student ID: %1$s</string>
+    <string name="confirm_identity_yes">Yes, continue to exam</string>
+    <string name="confirm_identity_not_me">Not me</string>
+    <string name="not_me_reported_title">Teacher alerted</string>
+    <string name="not_me_reported_body">We notified your teacher that this name did not match your Student ID. Please wait for your teacher\'s help before signing in again.</string>
+
+    <!-- Exam Screen -->
+    <string name="exam_practice_badge">Practice mode</string>
+    <string name="exam_time_remaining">Time left</string>
+    <string name="exam_status_active">Active</string>
+    <string name="exam_status_paused">Paused by teacher</string>
+    <string name="exam_status_extended">Time extended (+%1$d min)</string>
+    <string name="exam_status_ended">Ended by server</string>
+    <string name="exam_question_progress">Question %1$d of %2$d</string>
+    <string name="exam_previous">Previous</string>
+    <string name="exam_next">Next</string>
+    <string name="exam_review_submit">Review &amp; submit</string>
+    <string name="exam_short_answer_hint">Type your answer here…</string>
+    <string name="exam_true">True</string>
+    <string name="exam_false">False</string>
+    <string name="exam_type_single">Single choice</string>
+    <string name="exam_type_multi">Multiple select (choose all that apply)</string>
+    <string name="exam_type_tf">True or False</string>
+    <string name="exam_type_short">Short answer</string>
+
+    <!-- Save States -->
+    <string name="save_state_saved_device">Saved on device</string>
+    <string name="save_state_syncing">Syncing</string>
+    <string name="save_state_saved_server">Saved on server</string>
+    <string name="save_state_not_connected">Not connected</string>
+    <string name="save_state_submitting">Submitting</string>
+    <string name="save_state_submission_pending">Submission pending</string>
+    <string name="save_state_submitted">Submitted</string>
+    <string name="sync_queue_details_title">Answer sync status</string>
+    <string name="sync_queue_pending_count">%1$d answer update(s) waiting to sync</string>
+    <string name="sync_queue_all_synced">All saved answers are acknowledged by the exam server.</string>
+    <string name="sync_retry_now">Sync now</string>
+
+    <!-- Security & Device Warnings -->
+    <string name="flag_secure_blocked_title">Screen protection unavailable</string>
+    <string name="flag_secure_blocked_body">Screen-capture protection (FLAG_SECURE) could not be confirmed on this window. Exam policy requires protection before viewing or answering questions. Ask your teacher for assistance.</string>
+    <string name="flag_secure_active_label">Screen protected</string>
+    <string name="low_battery_warning">Low battery (%1$d%%). Plug in your charger if possible.</string>
+    <string name="low_storage_warning">Low device storage (%1$d MB free). Free up space if saving fails.</string>
+
+    <!-- Review & Submission -->
+    <string name="review_title">Review before submitting</string>
+    <string name="review_answered_summary">Answered %1$d of %2$d questions</string>
+    <string name="review_unanswered_warning">%1$d question(s) still unanswered. You can still submit or go back to finish them.</string>
+    <string name="review_unsynced_note">Note: %1$d update(s) are still saved locally and will be flushed during submission.</string>
+    <string name="review_confirm_submit">Submit exam now</string>
+    <string name="review_go_back">Return to questions</string>
+    <string name="submission_pending_title">Submission pending</string>
+    <string name="submission_pending_body">The exam server did not confirm your submission yet because the connection dropped. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission once reconnected.</string>
+    <string name="submission_retry_button">Retry submission</string>
+    <string name="exam_ended_by_server_banner">The teacher ended the exam session. Submit now to receive your confirmation receipt.</string>
+
+    <!-- Receipt Screen -->
+    <string name="receipt_title">Exam submitted</string>
+    <string name="receipt_subtitle">Your signed submission receipt has arrived from the server.</string>
+    <string name="receipt_cleanup_notice">All exam questions, answers, and local sync queues have been deleted from this device.</string>
+    <string name="receipt_id_label">Receipt ID</string>
+    <string name="receipt_verification_label">Verification code</string>
+    <string name="receipt_student_label">Student</string>
+    <string name="receipt_exam_label">Exam</string>
+    <string name="receipt_time_label">Server timestamp</string>
+    <string name="receipt_answered_label">Recorded answers</string>
+    <string name="receipt_signature_label">Server signature</string>
+    <string name="receipt_save_file">Save receipt copy</string>
+    <string name="receipt_saved_confirmation">Receipt copy saved.</string>
+    <string name="receipt_done_button">Finish</string>
+
+    <!-- Simulator Controls (Milestone 1 FakeExamServer Harness) -->
+    <string name="sim_title">FakeExamServer controls</string>
+    <string name="sim_subtitle">Milestone 1 test harness (replaces real LAN server)</string>
+    <string name="sim_offline_mode">Simulate network disconnect</string>
+    <string name="sim_drop_submit">Drop network during submission</string>
+    <string name="sim_duplicate_acks">Simulate duplicate acks</string>
+    <string name="sim_wrong_fingerprint">Simulate certificate mismatch</string>
+    <string name="sim_incompatible_version">Simulate outdated app version</string>
+    <string name="sim_delay_label">Simulated server delay: %1$d ms</string>
+    <string name="sim_pause_exam">Pause exam on server</string>
+    <string name="sim_extend_time">Extend exam (+5 min)</string>
+    <string name="sim_end_exam">End exam from server</string>
+    <string name="sim_force_flag_secure_fail">Simulate FLAG_SECURE failure</string>
+    <string name="sim_practice_mode">Practice mode exam</string>
+</resources>

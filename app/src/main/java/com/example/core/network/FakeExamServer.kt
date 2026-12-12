@@ -1,0 +1,422 @@
+package com.example.core.network
+
+import com.example.core.model.AnswerAck
+import com.example.core.model.AnswerEvent
+import com.example.core.model.AnswerPayload
+import com.example.core.model.ExamPackage
+import com.example.core.model.ExamServerEndpoint
+import com.example.core.model.ExamStatus
+import com.example.core.model.HeartbeatResponse
+import com.example.core.model.JsonSerialization
+import com.example.core.model.ObservableEvent
+import com.example.core.model.Question
+import com.example.core.model.QuestionOption
+import com.example.core.model.QuestionType
+import com.example.core.model.ResyncResponse
+import com.example.core.model.ServerConnectionResult
+import com.example.core.model.StudentLoginResult
+import com.example.core.model.SubmissionReceipt
+import com.example.core.model.SubmissionRequest
+import com.example.core.model.SubmissionResult
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
+
+data class FakeServerConfig(
+    val isOffline: Boolean = false,
+    val dropOnSubmit: Boolean = false,
+    val simulateDuplicateAcks: Boolean = false,
+    val simulateWrongCertificate: Boolean = false,
+    val simulateIncompatibleVersion: Boolean = false,
+    val artificialDelayMs: Long = 200L,
+    val examStatus: ExamStatus = ExamStatus.ACTIVE,
+    val extensionMinutes: Int = 0,
+    val isPracticeMode: Boolean = false,
+    val forceFlagSecureFailure: Boolean = false,
+)
+
+private data class FakeRosterRecord(
+    val studentId: String,
+    val pin: String,
+    val displayName: String,
+)
+
+private data class FakeSession(
+    val studentId: String,
+    val displayName: String,
+    val sessionId: String,
+    val token: String,
+    var confirmed: Boolean = false,
+)
+
+/**
+ * In-app FakeExamServer for Milestone 1 development and unit testing.
+ * Contains NO answer keys and NO grading logic.
+ * Never logs student PINs or session tokens.
+ */
+class FakeExamServer(
+    private val certificatePinVerifier: CertificatePinVerifier = TodoStubCertificatePinVerifier(),
+    private val timeProviderMs: () -> Long = { System.currentTimeMillis() },
+) : ExamServerApi {
+
+    companion object {
+        const val SUPPORTED_API_VERSION = 1
+        const val EXPECTED_FINGERPRINT = "SHA256:9F8A4C21E7B0D356A18C44F9027B6E3D"
+        const val MISMATCHED_FINGERPRINT = "SHA256:0000DEAD1111BEEF2222CAFE3333BABE"
+        const val VERIFICATION_SHORT_CODE = "482-915"
+        const val SAMPLE_JOIN_CODE = "BIO-101"
+        const val SAMPLE_QR_PAYLOAD =
+            "exammaker://join?host=192.168.1.40&port=8443&code=BIO-101&fp=SHA256:9F8A4C21E7B0D356A18C44F9027B6E3D"
+    }
+
+    private val mutex = Mutex()
+    private val _config = MutableStateFlow(FakeServerConfig())
+    val config: StateFlow<FakeServerConfig> = _config.asStateFlow()
+
+    private val roster = listOf(
+        FakeRosterRecord("S1001", "1234", "Sara Ahmed"),
+        FakeRosterRecord("S1002", "5678", "Omar Khaled"),
+        FakeRosterRecord("S1003", "2468", "Lina Haddad"),
+    )
+
+    private val sessionsByToken = mutableMapOf<String, FakeSession>()
+    private val acceptedEvents = linkedMapOf<String, AnswerEvent>()
+    private val latestByQuestion = mutableMapOf<String, Pair<Long, AnswerPayload>>()
+    private val receiptsByIdempotencyKey = mutableMapOf<String, SubmissionReceipt>()
+    private val notMeAlerts = mutableListOf<String>()
+    private val observableEvents = mutableListOf<ObservableEvent>()
+
+    private var baseDeadlineEpochMs: Long = timeProviderMs() + 45 * 60_000L
+
+    private val sampleQuestions = listOf(
+        Question(
+            id = "q_1",
+            prompt = "Which organelle is primarily responsible for ATP synthesis in eukaryotic cells?",
+            type = QuestionType.SINGLE_CHOICE,
+            options = listOf(
+                QuestionOption("a", "Golgi apparatus"),
+                QuestionOption("b", "Mitochondrion"),
+                QuestionOption("c", "Lysosome"),
+                QuestionOption("d", "Smooth endoplasmic reticulum"),
+            ),
+        ),
+        Question(
+            id = "q_2",
+            prompt = "Select all factors that directly affect enzyme catalytic rate.",
+            type = QuestionType.MULTIPLE_SELECT,
+            options = listOf(
+                QuestionOption("a", "Ambient temperature"),
+                QuestionOption("b", "Solution pH"),
+                QuestionOption("c", "Substrate concentration"),
+                QuestionOption("d", "Cell wall pigment color"),
+            ),
+        ),
+        Question(
+            id = "q_3",
+            prompt = "DNA replication proceeds semi-conservatively, producing helices with one original strand and one new strand.",
+            type = QuestionType.TRUE_FALSE,
+        ),
+        Question(
+            id = "q_4",
+            prompt = "In one or two sentences, explain why local buffering keeps blood pH stable during exercise.",
+            type = QuestionType.SHORT_ANSWER,
+        ),
+    )
+
+    fun updateConfig(transform: (FakeServerConfig) -> FakeServerConfig) {
+        _config.update(transform)
+    }
+
+    fun extendTimeMinutes(minutes: Int) {
+        _config.update { it.copy(extensionMinutes = it.extensionMinutes + minutes) }
+    }
+
+    fun getAcceptedEventCount(): Int = acceptedEvents.size
+
+    fun getLatestAnswerForQuestion(questionId: String): AnswerPayload? =
+        latestByQuestion[questionId]?.second
+
+    fun getNotMeAlertsCount(): Int = notMeAlerts.size
+
+    fun getObservableEventsSnapshot(): List<ObservableEvent> = observableEvents.toList()
+
+    override suspend fun connectAndCheckVersion(
+        endpoint: ExamServerEndpoint,
+        clientApiVersion: Int,
+    ): ServerConnectionResult {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) {
+            return ServerConnectionResult.NetworkError(
+                supportCode = "ERR-NET-01",
+                detail = "Server unreachable",
+            )
+        }
+
+        val presentedFp = if (currentConfig.simulateWrongCertificate) {
+            MISMATCHED_FINGERPRINT
+        } else {
+            EXPECTED_FINGERPRINT
+        }
+
+        if (certificatePinVerifier.verifyFingerprint(endpoint, presentedFp) is CertificatePinResult.Mismatch) {
+            return ServerConnectionResult.CertificateMismatch(supportCode = "ERR-TLS-02")
+        }
+
+        if (currentConfig.simulateIncompatibleVersion || clientApiVersion != SUPPORTED_API_VERSION) {
+            return ServerConnectionResult.VersionIncompatible(supportCode = "ERR-VER-03")
+        }
+
+        return ServerConnectionResult.Connected(
+            serverName = "Room 204 Server (${endpoint.host}:${endpoint.port})",
+            verificationCode = VERIFICATION_SHORT_CODE,
+            apiVersion = SUPPORTED_API_VERSION,
+            examTitle = if (currentConfig.isPracticeMode) {
+                "Biology Midterm (Practice)"
+            } else {
+                "Biology 101 Midterm Exam"
+            },
+            isPracticeMode = currentConfig.isPracticeMode,
+            requiresVerificationConfirmation = !endpoint.joinedViaQr,
+        )
+    }
+
+    override suspend fun login(
+        endpoint: ExamServerEndpoint,
+        studentId: String,
+        pin: String,
+    ): StudentLoginResult {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) {
+            return StudentLoginResult.NetworkError(supportCode = "ERR-NET-04")
+        }
+
+        val normalizedId = studentId.trim().uppercase()
+        val match = roster.firstOrNull {
+            it.studentId.equals(normalizedId, ignoreCase = true) && it.pin == pin.trim()
+        } ?: return StudentLoginResult.InvalidCredentials(supportCode = "ERR-AUTH-05")
+
+        val token = "tok_${UUID.randomUUID()}"
+        val sessionId = "sess_${match.studentId}_${UUID.randomUUID().toString().take(8)}"
+        mutex.withLock {
+            sessionsByToken[token] = FakeSession(
+                studentId = match.studentId,
+                displayName = match.displayName,
+                sessionId = sessionId,
+                token = token,
+            )
+        }
+
+        return StudentLoginResult.RosterMatch(
+            studentId = match.studentId,
+            displayName = match.displayName,
+            sessionToken = token,
+            sessionId = sessionId,
+            examId = "exam_bio_101",
+        )
+    }
+
+    override suspend fun confirmIdentity(sessionToken: String, confirmed: Boolean): Boolean {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) return false
+
+        return mutex.withLock {
+            val session = sessionsByToken[sessionToken] ?: return@withLock false
+            if (confirmed) {
+                session.confirmed = true
+                true
+            } else {
+                notMeAlerts.add(session.studentId)
+                sessionsByToken.remove(sessionToken)
+                true
+            }
+        }
+    }
+
+    override suspend fun fetchExam(sessionToken: String): Result<ExamPackage> {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+
+        return mutex.withLock {
+            val session = sessionsByToken[sessionToken]
+                ?: return@withLock Result.failure(IllegalStateException("ERR-AUTH-06"))
+            val now = timeProviderMs()
+            Result.success(
+                ExamPackage(
+                    examId = "exam_bio_101",
+                    sessionId = session.sessionId,
+                    title = if (currentConfig.isPracticeMode) {
+                        "Biology Midterm (Practice)"
+                    } else {
+                        "Biology 101 Midterm Exam"
+                    },
+                    isPracticeMode = currentConfig.isPracticeMode,
+                    questions = sampleQuestions,
+                    serverTimeMs = now,
+                    deadlineEpochMs = baseDeadlineEpochMs + (currentConfig.extensionMinutes * 60_000L),
+                    extensionMinutes = currentConfig.extensionMinutes,
+                    examStatus = currentConfig.examStatus,
+                )
+            )
+        }
+    }
+
+    override suspend fun sendHeartbeat(sessionToken: String): Result<HeartbeatResponse> {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs / 2)
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock Result.failure(IllegalStateException("ERR-AUTH-07"))
+            }
+            Result.success(currentHeartbeatLocked(currentConfig))
+        }
+    }
+
+    override suspend fun submitAnswerEvent(
+        sessionToken: String,
+        event: AnswerEvent,
+    ): Result<AnswerAck> {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock Result.failure(IllegalStateException("ERR-AUTH-08"))
+            }
+
+            val alreadyAccepted = acceptedEvents.containsKey(event.eventId)
+            if (!alreadyAccepted) {
+                acceptedEvents[event.eventId] = event
+                val decoded = JsonSerialization.fromJson<AnswerPayload>(event.payloadJson)
+                if (decoded != null) {
+                    val existing = latestByQuestion[event.questionId]
+                    if (existing == null || event.sequenceNumber >= existing.first) {
+                        latestByQuestion[event.questionId] = event.sequenceNumber to decoded
+                    }
+                }
+            }
+
+            Result.success(
+                AnswerAck(
+                    eventId = event.eventId,
+                    questionId = event.questionId,
+                    sequenceNumber = event.sequenceNumber,
+                    serverTimeMs = timeProviderMs(),
+                    duplicate = alreadyAccepted || currentConfig.simulateDuplicateAcks,
+                )
+            )
+        }
+    }
+
+    override suspend fun resyncState(
+        sessionToken: String,
+        lastKnownSeq: Long,
+    ): Result<ResyncResponse> {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock Result.failure(IllegalStateException("ERR-AUTH-09"))
+            }
+            val highest = acceptedEvents.values.maxOfOrNull { it.sequenceNumber } ?: 0L
+            Result.success(
+                ResyncResponse(
+                    acknowledgedEventIds = acceptedEvents.keys.toSet(),
+                    highestSequenceAcked = highest,
+                    heartbeat = currentHeartbeatLocked(currentConfig),
+                )
+            )
+        }
+    }
+
+    override suspend fun submitExam(
+        sessionToken: String,
+        request: SubmissionRequest,
+    ): SubmissionResult {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline || currentConfig.dropOnSubmit) {
+            return SubmissionResult.PendingConnection(supportCode = "ERR-SUB-10")
+        }
+
+        return mutex.withLock {
+            val session = sessionsByToken[sessionToken]
+                ?: return@withLock SubmissionResult.ServerRejected(
+                    supportCode = "ERR-AUTH-11",
+                    message = "Session expired. Ask your teacher before retrying.",
+                )
+
+            val existing = receiptsByIdempotencyKey[request.idempotencyKey]
+            if (existing != null) {
+                return@withLock SubmissionResult.Confirmed(existing)
+            }
+
+            val now = timeProviderMs()
+            val answeredCount = latestByQuestion.values.count { !it.second.isEmpty() }
+            val receiptId = "RCPT-${UUID.randomUUID().toString().take(8).uppercase()}"
+            val signatureInput = "${receiptId}|${request.examId}|${session.studentId}|$now|$answeredCount"
+            val signature = sha256Hex(signatureInput).take(32).uppercase()
+            val receipt = SubmissionReceipt(
+                receiptId = receiptId,
+                examId = request.examId,
+                sessionId = request.sessionId,
+                studentId = session.studentId,
+                studentName = session.displayName,
+                examTitle = if (currentConfig.isPracticeMode) {
+                    "Biology Midterm (Practice)"
+                } else {
+                    "Biology 101 Midterm Exam"
+                },
+                submittedAtServerMs = now,
+                answeredCount = answeredCount,
+                totalQuestions = sampleQuestions.size,
+                signature = "SIG-$signature",
+                verificationShortCode = VERIFICATION_SHORT_CODE,
+            )
+            receiptsByIdempotencyKey[request.idempotencyKey] = receipt
+            SubmissionResult.Confirmed(receipt)
+        }
+    }
+
+    override suspend fun reportObservableEvent(
+        sessionToken: String,
+        event: ObservableEvent,
+    ): Result<Unit> {
+        val currentConfig = _config.value
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        mutex.withLock {
+            observableEvents.add(event)
+        }
+        return Result.success(Unit)
+    }
+
+    private fun currentHeartbeatLocked(currentConfig: FakeServerConfig): HeartbeatResponse {
+        val now = timeProviderMs()
+        return HeartbeatResponse(
+            serverTimeMs = now,
+            deadlineEpochMs = baseDeadlineEpochMs + (currentConfig.extensionMinutes * 60_000L),
+            extensionMinutes = currentConfig.extensionMinutes,
+            examStatus = currentConfig.examStatus,
+        )
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray())
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}
