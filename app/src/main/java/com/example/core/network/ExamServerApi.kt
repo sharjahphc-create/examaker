@@ -1,6 +1,8 @@
 package com.example.core.network
 
 import com.example.core.model.AnswerAck
+import com.example.core.model.AnswerAckStatus
+import com.example.core.model.AnswerBatchResult
 import com.example.core.model.AnswerEvent
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
@@ -48,16 +50,33 @@ interface ExamServerApi {
     suspend fun submitAnswerBatch(
         sessionToken: String,
         events: List<AnswerEvent>,
-    ): Result<List<AnswerAck>> {
+    ): Result<AnswerBatchResult> {
         val acks = mutableListOf<AnswerAck>()
+        var lastConsumed = 0L
+        var serverTime = 0L
         for (event in events) {
             val res = submitAnswerEvent(sessionToken, event)
             if (res.isFailure) {
                 return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Batch failure"))
             }
-            acks.add(res.getOrThrow())
+            val ack = res.getOrThrow()
+            acks.add(ack)
+            serverTime = maxOf(serverTime, ack.serverTimeMs)
+            val outcome = ack.effectiveOutcome()
+            if (outcome == AnswerAckStatus.ACCEPTED ||
+                outcome == AnswerAckStatus.REJECTED ||
+                outcome == AnswerAckStatus.LATE_REJECTED
+            ) {
+                lastConsumed = maxOf(lastConsumed, ack.sequenceNumber)
+            }
         }
-        return Result.success(acks)
+        return Result.success(
+            AnswerBatchResult(
+                acks = acks,
+                lastAcceptedSequence = lastConsumed,
+                serverTimeMs = serverTime,
+            )
+        )
     }
 
     suspend fun resyncState(
@@ -79,6 +98,17 @@ interface ExamServerApi {
         sessionToken: String,
         event: ObservableEvent,
     ): Result<Unit>
+
+    suspend fun reportObservableEventBatch(
+        sessionToken: String,
+        events: List<ObservableEvent>,
+    ): Result<Unit> {
+        for (event in events) {
+            val res = reportObservableEvent(sessionToken, event)
+            if (res.isFailure) return res
+        }
+        return Result.success(Unit)
+    }
 
     suspend fun fetchAssetBytes(
         sessionToken: String,

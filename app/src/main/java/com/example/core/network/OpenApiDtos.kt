@@ -1,7 +1,7 @@
 package com.example.core.network
 
 /**
- * Moshi wire DTOs matching `openapi.yaml` (ExamMaker Student API v0.1.0-draft).
+ * Moshi wire DTOs matching `api/openapi.yaml` (ExamMaker Student API v0.2.0-draft).
  */
 internal data class HelloDto(
     val apiVersion: Int,
@@ -96,6 +96,7 @@ internal data class AnswerBatchRequestDto(
 internal data class AnswerAckDto(
     val eventId: String,
     val status: String,
+    val originalStatus: String? = null,
     val expectedSequence: Long? = null,
     val reason: String? = null,
 )

@@ -15,10 +15,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.Security
 
 /**
- * Verifies exact OpenAPI `0.1.0-draft` known-answer test vectors (`x-test-vectors`),
- * canonical wire serialization, Ed25519 receipt signature verification, and SPKI pinning.
+ * Verifies exact OpenAPI `0.2.0-draft` (`api/openapi.yaml`) known-answer test vectors
+ * (`x-test-vectors`), canonical wire serialization, RFC 8032 Section 7.1 Ed25519 vectors
+ * using BouncyCastle's lightweight API (without JCA provider registration), malformed-input
+ * resilience, and SPKI certificate pinning.
  */
 class OpenApiContractAndCryptoTest {
 
@@ -103,7 +106,24 @@ class OpenApiContractAndCryptoTest {
             verificationStatus = ReceiptVerificationStatus.VERIFIED_ED25519,
         )
 
+        val providersBefore = Security.getProviders().map { "${it.name}:${it}:${it.javaClass.name}" }
         assertTrue(ReceiptSignatureVerifier.verifyReceipt(receipt, publicKey))
+        // Cross-check against test-only reference implementation
+        val canonical = ReceiptSignatureVerifier.buildCanonicalSignedString(
+            receiptId = receipt.receiptId,
+            examId = receipt.examId,
+            studentId = receipt.studentId,
+            submissionId = receipt.submissionId,
+            serverTimestampMs = receipt.submittedAtServerMs,
+            answersSha256Hex = receipt.answersSha256Hex,
+        )
+        assertTrue(
+            ReferenceEd25519Verifier.verifyBase64Url(
+                publicKeyBase64Url = publicKey,
+                messageUtf8 = canonical.toByteArray(Charsets.UTF_8),
+                signatureBase64Url = receipt.signature,
+            )
+        )
 
         // Tamper timestamp
         assertFalse(
@@ -134,6 +154,98 @@ class OpenApiContractAndCryptoTest {
                 signatureBase64Url = receipt.signature,
             )
         )
+        // Lightweight API must never register or modify any global JCA provider
+        val providersAfter = Security.getProviders().map { "${it.name}:${it}:${it.javaClass.name}" }
+        assertEquals(providersBefore, providersAfter)
+        assertFalse(
+            Security.getProviders().any { it.javaClass.name == "org.bouncycastle.jce.provider.BouncyCastleProvider" }
+        )
+    }
+
+    @Test
+    fun `RFC 8032 Section 7_1 Ed25519 test vectors pass and tampered inputs fail`() {
+        data class RfcVector(
+            val name: String,
+            val publicKeyHex: String,
+            val messageHex: String,
+            val signatureHex: String,
+        )
+
+        val vectors = listOf(
+            RfcVector(
+                name = "TEST 1 (empty message)",
+                publicKeyHex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+                messageHex = "",
+                signatureHex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
+                    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+            ),
+            RfcVector(
+                name = "TEST 2 (1-byte message 0x72)",
+                publicKeyHex = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+                messageHex = "72",
+                signatureHex = "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da" +
+                    "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+            ),
+            RfcVector(
+                name = "TEST 3 (2-byte message 0xaf82)",
+                publicKeyHex = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
+                messageHex = "af82",
+                signatureHex = "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac" +
+                    "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
+            ),
+            RfcVector(
+                name = "TEST SHA(abc) (64-byte message)",
+                publicKeyHex = "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
+                messageHex = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a" +
+                    "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+                signatureHex = "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589" +
+                    "09351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704",
+            ),
+        )
+
+        for (v in vectors) {
+            val pk = hexToBytes(v.publicKeyHex)
+            val msg = hexToBytes(v.messageHex)
+            val sig = hexToBytes(v.signatureHex)
+
+            assertTrue("Expected BouncyCastle verification to pass for ${v.name}", Ed25519Verifier.verifyRaw(pk, msg, sig))
+            assertTrue("Expected reference verifier to agree for ${v.name}", ReferenceEd25519Verifier.verifyRaw(pk, msg, sig))
+
+            // Tampered signature must fail
+            val badSig = sig.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+            assertFalse("Tampered signature must fail for ${v.name}", Ed25519Verifier.verifyRaw(pk, msg, badSig))
+
+            // Tampered message must fail
+            val badMsg = if (msg.isEmpty()) byteArrayOf(0x00) else msg.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+            assertFalse("Tampered message must fail for ${v.name}", Ed25519Verifier.verifyRaw(pk, badMsg, sig))
+
+            // Tampered public key must fail
+            val badPk = pk.copyOf().also { it[0] = (it[0].toInt() xor 0x01).toByte() }
+            assertFalse("Tampered key must fail for ${v.name}", Ed25519Verifier.verifyRaw(badPk, msg, sig))
+        }
+    }
+
+    @Test
+    fun `Ed25519 verifier rejects wrong-length and malformed inputs without crashing`() {
+        val validPk = hexToBytes("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+        val validSig = hexToBytes(
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155" +
+                "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+        )
+
+        // Wrong key lengths
+        for (len in listOf(0, 1, 16, 31, 33, 64)) {
+            assertFalse(Ed25519Verifier.verifyRaw(ByteArray(len), ByteArray(0), validSig))
+        }
+        // Wrong signature lengths
+        for (len in listOf(0, 1, 32, 63, 65, 128)) {
+            assertFalse(Ed25519Verifier.verifyRaw(validPk, ByteArray(0), ByteArray(len)))
+        }
+        // Malformed / empty base64url strings
+        assertFalse(Ed25519Verifier.verifyBase64Url("", "msg".toByteArray(), "abc"))
+        assertFalse(Ed25519Verifier.verifyBase64Url("not!valid@base64", "msg".toByteArray(), "abc"))
+        assertFalse(Ed25519Verifier.verifyBase64Url("A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg", "msg".toByteArray(), "!!!"))
+        assertFalse(Ed25519Verifier.verifyBase64Url("short", "msg".toByteArray(), "short"))
     }
 
     @Test
@@ -153,5 +265,12 @@ class OpenApiContractAndCryptoTest {
 
         val mismatch = verifier.verifyFingerprint(endpoint, "f".repeat(64))
         assertTrue(mismatch is CertificatePinResult.Mismatch)
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        if (hex.isEmpty()) return ByteArray(0)
+        return ByteArray(hex.length / 2) { i ->
+            hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
     }
 }

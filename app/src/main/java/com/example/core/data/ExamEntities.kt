@@ -28,6 +28,8 @@ data class LocalAnswerEntity(
     val latestSequenceNumber: Long,
     val updatedAtMs: Long,
     val saveState: String = SaveState.SAVED_ON_DEVICE.name,
+    val terminalStatus: String? = null,
+    val terminalReason: String? = null,
 )
 
 @Entity(
@@ -86,4 +88,16 @@ data class SavedReceiptEntity(
     val savedAtMs: Long,
     val expiresAtMs: Long,
     val markedSavedByStudent: Boolean = false,
+)
+
+@Entity(
+    tableName = "queued_lifecycle_events",
+    indices = [Index(value = ["sent"])],
+)
+data class QueuedLifecycleEventEntity(
+    @PrimaryKey val eventId: String,
+    val type: String,
+    val clientTimestampMs: Long,
+    val durationMs: Long? = null,
+    val sent: Boolean = false,
 )

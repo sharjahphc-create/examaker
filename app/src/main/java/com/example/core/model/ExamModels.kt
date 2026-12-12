@@ -22,6 +22,7 @@ enum class SaveState {
     SUBMITTING,
     SUBMISSION_PENDING,
     SUBMITTED,
+    REJECTED,
 }
 
 enum class ObservableEventType {
@@ -51,6 +52,7 @@ enum class SessionRevokeReason {
     REPLACED,
     EXAM_ENDED,
     NOT_ME,
+    FORBIDDEN,
     EXPIRED_OR_UNKNOWN,
 }
 
@@ -98,8 +100,10 @@ sealed interface StudentLoginResult {
     ) : StudentLoginResult
 
     data class InvalidCredentials(val supportCode: String) : StudentLoginResult
+    data class Forbidden(val supportCode: String) : StudentLoginResult
     data class AccountLocked(val supportCode: String) : StudentLoginResult
     data class SessionExists(val supportCode: String) : StudentLoginResult
+    data class KeyMismatch(val supportCode: String) : StudentLoginResult
     data class VersionIncompatible(val supportCode: String) : StudentLoginResult
     data class RateLimited(val supportCode: String, val retryAfterMs: Long? = null) : StudentLoginResult
     data class NetworkError(val supportCode: String, val detail: String = "") : StudentLoginResult
@@ -117,6 +121,7 @@ data class Question(
     val type: QuestionType,
     val options: List<QuestionOption> = emptyList(),
     val assetIds: List<String> = emptyList(),
+    val points: Double? = null,
 )
 
 data class ExamPackage(
@@ -147,7 +152,25 @@ data class AnswerPayload(
                 booleanAnswer == null &&
                 textAnswer.isNullOrBlank()
             )
+
+    companion object {
+        const val MAX_SHORT_ANSWER_CHARS = 5000
+        const val MAX_PAYLOAD_BYTES = 8 * 1024
+    }
 }
+
+data class AcceptedServerAnswer(
+    val questionId: String,
+    val payload: AnswerPayload,
+    val updatedAtMs: Long,
+)
+
+data class LocalAnswerState(
+    val payload: AnswerPayload,
+    val saveState: SaveState,
+    val terminalStatus: AnswerAckStatus? = null,
+    val terminalReason: String? = null,
+)
 
 data class AnswerEvent(
     val eventId: String,
@@ -172,8 +195,24 @@ data class AnswerAck(
     val serverTimeMs: Long,
     val duplicate: Boolean,
     val status: AnswerAckStatus = if (duplicate) AnswerAckStatus.DUPLICATE else AnswerAckStatus.ACCEPTED,
+    val originalStatus: AnswerAckStatus? = null,
     val expectedSequence: Long? = null,
     val reason: String? = null,
+) {
+    /**
+     * Effective terminal outcome per api/openapi.yaml 0.2.0-draft:
+     * for DUPLICATE, uses [originalStatus] when provided.
+     */
+    fun effectiveOutcome(): AnswerAckStatus? = when (status) {
+        AnswerAckStatus.DUPLICATE -> originalStatus
+        else -> status
+    }
+}
+
+data class AnswerBatchResult(
+    val acks: List<AnswerAck>,
+    val lastAcceptedSequence: Long,
+    val serverTimeMs: Long,
 )
 
 data class HeartbeatResponse(
@@ -188,6 +227,7 @@ data class ResyncResponse(
     val highestSequenceAcked: Long,
     val heartbeat: HeartbeatResponse,
     val submission: SubmissionResult? = null,
+    val acceptedAnswers: List<AcceptedServerAnswer> = emptyList(),
 )
 
 data class SubmissionRequest(
@@ -252,12 +292,27 @@ sealed interface LiveServerEvent {
     data class SessionRevoked(
         val reason: SessionRevokeReason,
     ) : LiveServerEvent
+
+    data object Reconnected : LiveServerEvent
 }
 
 class SessionExpiredException(
     val supportCode: String = "ERR-AUTH-EXPIRED",
     message: String = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
 ) : IllegalStateException(message)
+
+class SessionForbiddenException(
+    val supportCode: String = "ERR-AUTH-FORBIDDEN",
+    message: String = "Access denied for this token type.",
+) : IllegalStateException(message)
+
+class ApiHttpException(
+    val httpCode: Int,
+    val errorCode: String,
+    val serverMessage: String,
+    val retryable: Boolean = false,
+    val retryAfterMs: Long? = null,
+) : java.io.IOException(serverMessage)
 
 data class ClientError(
     val title: String,

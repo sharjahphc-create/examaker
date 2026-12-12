@@ -61,6 +61,8 @@
     <string name="error_network_unreachable">Could not reach the exam server on the local network. Check that you are on the classroom Wi-Fi and verify the server address and port.</string>
     <string name="error_invalid_input">Enter a valid server address, port (1–65535), and join code.</string>
     <string name="error_rate_limited">Too many attempts right now. Wait a few seconds and try again.</string>
+    <string name="error_rate_limited_seconds">Too many attempts right now. Wait %1$d seconds and try again.</string>
+    <string name="error_payload_too_large">This answer is too long to save. Shorten it to under 5,000 characters.</string>
 
     <!-- Login & Confirm Identity -->
     <string name="login_headline">Student sign in</string>
@@ -73,6 +75,7 @@
     <string name="login_account_locked">Please ask your teacher for help.</string>
     <string name="login_session_exists">You already have an active session on another device. Ask your teacher to approve replacing it.</string>
     <string name="login_session_expired">Your session expired or was reset by your teacher. Sign in again with your PIN.</string>
+    <string name="login_session_forbidden">Your session token is not valid for student exam access. Your local answers are preserved. Ask your teacher and sign in again.</string>
     <string name="login_empty_fields">Enter both your Student ID and PIN.</string>
     <string name="confirm_identity_question">Hi %1$s, is this you?</string>
     <string name="confirm_identity_detail">Student ID: %1$s</string>
@@ -103,26 +106,37 @@
     <string name="exam_type_tf">True or False</string>
     <string name="exam_type_short">Short answer</string>
     <string name="exam_clear_answer">Clear answer</string>
+    <string name="exam_question_points">%1$s pts</string>
+    <string name="exam_short_answer_counter">%1$d / %2$d</string>
 
     <!-- Save States -->
     <string name="save_state_saved_device">Saved on device</string>
     <string name="save_state_syncing">Syncing</string>
     <string name="save_state_saved_server">Saved on server</string>
     <string name="save_state_not_connected">Not connected</string>
+    <string name="save_state_rejected">Not counted</string>
     <string name="save_state_submitting">Submitting</string>
     <string name="save_state_submission_pending">Submission pending</string>
     <string name="save_state_submitted">Submitted</string>
+    <string name="answer_late_rejected_message">This answer was received after the deadline and was not counted.</string>
+    <string name="answer_rejected_message">This answer was rejected by the exam server and was not counted. Check your answer or ask your teacher.</string>
     <string name="sync_queue_details_title">Answer sync status</string>
     <string name="sync_queue_pending_count">%1$d answer update(s) waiting to sync</string>
     <string name="sync_queue_all_synced">All saved answers are acknowledged by the exam server.</string>
     <string name="sync_retry_now">Sync now</string>
 
-    <!-- Security & Device Warnings -->
+    <!-- Security, Storage & Device Warnings -->
     <string name="flag_secure_blocked_title">Screen protection unavailable</string>
     <string name="flag_secure_blocked_body">Screen-capture protection (FLAG_SECURE) could not be confirmed on this window. Exam policy requires protection before viewing credentials or exam questions. Ask your teacher for assistance.</string>
     <string name="flag_secure_active_label">Screen protected</string>
     <string name="error_crypto_unavailable_title">Secure storage unavailable</string>
     <string name="error_crypto_unavailable_body">Android Keystore encryption could not be initialized on this device. Exam data was not stored. Ask your teacher for a supported device.</string>
+    <string name="db_migration_failed_title">Local exam storage cannot be opened</string>
+    <string name="db_migration_failed_body">This app update could not migrate your existing local exam database automatically. Your existing data has NOT been deleted. Ask your teacher before taking any action.</string>
+    <string name="db_erase_action_button">Erase local exam data</string>
+    <string name="db_erase_confirm_title">Erase all local exam data?</string>
+    <string name="db_erase_confirm_body">This permanently deletes any unsent answers and saved receipts stored on this device so the app can start with a fresh database. Only continue if your teacher confirmed it is safe.</string>
+    <string name="db_erase_confirm_button">Yes, erase local data</string>
     <string name="low_battery_warning">Low battery (%1$d%%). Plug in your charger if possible.</string>
     <string name="low_storage_warning">Low device storage (%1$d MB free). Free up space if saving fails.</string>
 

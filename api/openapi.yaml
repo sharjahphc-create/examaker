@@ -1,7 +1,18 @@
+# Changelog (0.2.0-draft):
+# a) Sequence rule: `lastAcceptedSequence` means "highest sequence number consumed"
+#    (accepted OR terminally rejected). Terminal rejections (`REJECTED` after sequence match,
+#    `LATE_REJECTED`) consume their sequence number; only `SEQUENCE_GAP` (and pre-sequence
+#    client-bug metadata/exam/session mismatches) does not.
+# b) `AnswerAck`: added optional `originalStatus` (same enum as `status`) returned when
+#    `status` is `DUPLICATE` so duplicates of previously rejected events report their original outcome.
+# c) Error codes: added `FORBIDDEN` (HTTP 403, wrong token type). Wrong-token-type responses
+#    must use `FORBIDDEN` instead of `INVALID_CREDENTIALS`.
+# d) Client retry rule: clients must stop retrying events that receive `ACCEPTED`, `REJECTED`,
+#    `LATE_REJECTED`, or `DUPLICATE`, and must resend only after `SEQUENCE_GAP` from `expectedSequence`.
 openapi: 3.0.3
 info:
   title: ExamMaker Student API
-  version: 0.1.0-draft
+  version: 0.2.0-draft
   description: |
     Student-facing API of the ExamMaker local exam server. **DRAFT / PROPOSED.**
     Nothing here is implemented or tested. It follows `handover.md` (Revision 2)
@@ -206,13 +217,23 @@ paths:
       summary: Submit queued answer events (idempotent)
       description: |
         Events carry a per-session `sequenceNumber` starting at 1 and increasing
-        by exactly 1. The server accepts only the next expected sequence.
-        - Unknown `eventId` with the expected sequence: committed, then
-          `ACCEPTED`.
-        - Known `eventId`: `DUPLICATE`, returning the original result
-          (idempotent; no second record).
+        by exactly 1. `lastAcceptedSequence` is the highest sequence number
+        consumed (accepted OR terminally rejected).
+        - Unknown `eventId` with the expected sequence:
+          - Valid event: committed and accepted answer updated, advances
+            `lastAcceptedSequence`, returns `ACCEPTED`.
+          - Terminal rejection (invalid payload, unknown question, or late
+            `LATE_REJECTED`): stored in event log with its status without
+            modifying accepted answers, consumes its sequence number (advances
+            `lastAcceptedSequence`), and returns `REJECTED` or `LATE_REJECTED`.
+        - Known `eventId`: `DUPLICATE`, with `originalStatus` set to its stored
+          outcome (idempotent; no second record; does not advance sequence).
         - Sequence ahead of expected: `SEQUENCE_GAP` with `expectedSequence`;
-          the client resends from there.
+          does NOT consume a sequence number, and the client resends from
+          `expectedSequence`.
+        - Clients must stop retrying events that receive `ACCEPTED`, `REJECTED`,
+          `LATE_REJECTED`, or `DUPLICATE`, and must resend only after
+          `SEQUENCE_GAP` starting from `expectedSequence`.
         An acknowledgement is returned **only after the transaction is durably
         committed**. Unacknowledged events stay queued on the client.
         Limits (proposed): at most 50 events per request; at most 8 KB per
@@ -480,7 +501,7 @@ components:
         lastAcceptedSequence:
           type: integer
           minimum: 0
-          description: Highest contiguous sequence number the server has committed.
+          description: Highest sequence number consumed (accepted OR terminally rejected) and durably committed.
         acceptedAnswers:
           type: array
           items:
@@ -635,7 +656,15 @@ components:
           type: string
           enum: [ACCEPTED, DUPLICATE, SEQUENCE_GAP, REJECTED, LATE_REJECTED]
           description: |
-            `LATE_REJECTED` is reserved until the late-answer rule is decided.
+            Clients must stop retrying events that receive `ACCEPTED`,
+            `REJECTED`, `LATE_REJECTED`, or `DUPLICATE`, and must resend only
+            after `SEQUENCE_GAP` starting from `expectedSequence`.
+        originalStatus:
+          type: string
+          enum: [ACCEPTED, DUPLICATE, SEQUENCE_GAP, REJECTED, LATE_REJECTED]
+          description: |
+            Set when `status` is `DUPLICATE` to report the stored outcome of the
+            original event (for example `ACCEPTED`, `REJECTED`, or `LATE_REJECTED`).
         expectedSequence:
           type: integer
           description: Set when status is SEQUENCE_GAP.
@@ -648,7 +677,10 @@ components:
         acks:
           type: array
           items: {$ref: '#/components/schemas/AnswerAck'}
-        lastAcceptedSequence: {type: integer, minimum: 0}
+        lastAcceptedSequence:
+          type: integer
+          minimum: 0
+          description: Highest sequence number consumed (accepted OR terminally rejected) and durably committed.
         serverTimeMs: {type: integer, format: int64}
 
     HeartbeatRequest:
@@ -749,6 +781,7 @@ components:
           type: string
           enum:
             - INVALID_CREDENTIALS
+            - FORBIDDEN
             - ACCOUNT_LOCKED
             - SESSION_EXISTS
             - RATE_LIMITED
@@ -787,10 +820,11 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
           example: {code: SESSION_EXPIRED, message: Please sign in again., retryable: false}
     Forbidden:
-      description: Not allowed (for example IDENTITY_NOT_CONFIRMED or wrong token type)
+      description: Not allowed (for example IDENTITY_NOT_CONFIRMED, or FORBIDDEN for wrong token type)
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
+          example: {code: FORBIDDEN, message: Access denied for this token type., retryable: false}
     NotFound:
       description: Not found
       content:

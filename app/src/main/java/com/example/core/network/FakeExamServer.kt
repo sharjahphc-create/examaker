@@ -1,6 +1,9 @@
 package com.example.core.network
 
+import com.example.core.model.AcceptedServerAnswer
 import com.example.core.model.AnswerAck
+import com.example.core.model.AnswerAckStatus
+import com.example.core.model.AnswerBatchResult
 import com.example.core.model.AnswerEvent
 import com.example.core.model.AnswerPayload
 import com.example.core.model.ExamPackage
@@ -15,6 +18,7 @@ import com.example.core.model.QuestionType
 import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.ResyncResponse
 import com.example.core.model.ServerConnectionResult
+import com.example.core.model.SessionForbiddenException
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionRequest
@@ -42,6 +46,10 @@ data class FakeServerConfig(
     val isPracticeMode: Boolean = false,
     val forceFlagSecureFailure: Boolean = false,
     val useDemoFastHeartbeat: Boolean = false,
+    val rejectedQuestionIds: Set<String> = emptySet(),
+    val lateRejectedQuestionIds: Set<String> = emptySet(),
+    val simulateLateRejectAll: Boolean = false,
+    val simulateForbiddenToken: Boolean = false,
 )
 
 private data class FakeRosterRecord(
@@ -98,10 +106,19 @@ class FakeExamServer(
     private val sessionsByToken = mutableMapOf<String, FakeSession>()
     private val lockedStudentIds = mutableSetOf<String>()
     private val acceptedEvents = linkedMapOf<String, AnswerEvent>()
+    private val eventOutcomes = linkedMapOf<String, AnswerAckStatus>()
     private val latestByQuestion = mutableMapOf<String, Pair<Long, AnswerPayload>>()
     private val receiptsByIdempotencyKey = mutableMapOf<String, SubmissionReceipt>()
     private val notMeAlerts = mutableListOf<String>()
     private val observableEvents = mutableListOf<ObservableEvent>()
+    @Volatile
+    private var lastAcceptedSequence: Long = 0L
+    @Volatile
+    var pollSubmissionCallCount: Int = 0
+        private set
+    @Volatile
+    var submitExamCallCount: Int = 0
+        private set
 
     private var baseDeadlineEpochMs: Long = timeProviderMs() + 45 * 60_000L
 
@@ -153,6 +170,17 @@ class FakeExamServer(
     }
 
     fun getAcceptedEventCount(): Int = acceptedEvents.size
+
+    fun getLastAcceptedSequence(): Long = lastAcceptedSequence
+
+    fun seedConsumedSequenceForTest(seq: Long) {
+        lastAcceptedSequence = maxOf(lastAcceptedSequence, seq)
+    }
+
+    fun seedEventOutcomeForTest(eventId: String, status: AnswerAckStatus, seq: Long) {
+        eventOutcomes[eventId] = status
+        lastAcceptedSequence = maxOf(lastAcceptedSequence, seq)
+    }
 
     fun getLatestAnswerForQuestion(questionId: String): AnswerPayload? =
         latestByQuestion[questionId]?.second
@@ -263,6 +291,7 @@ class FakeExamServer(
         val currentConfig = _config.value
         if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
         if (currentConfig.isOffline) return false
+        if (currentConfig.simulateForbiddenToken) throw SessionForbiddenException()
 
         return mutex.withLock {
             val session = sessionsByToken[sessionToken] ?: return@withLock false
@@ -283,6 +312,7 @@ class FakeExamServer(
         val currentConfig = _config.value
         if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
         if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
 
         return mutex.withLock {
             val session = sessionsByToken[sessionToken]
@@ -312,6 +342,7 @@ class FakeExamServer(
         val currentConfig = _config.value
         if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs / 2)
         if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
 
         return mutex.withLock {
             if (!sessionsByToken.containsKey(sessionToken)) {
@@ -324,35 +355,145 @@ class FakeExamServer(
     override suspend fun submitAnswerEvent(
         sessionToken: String,
         event: AnswerEvent,
-    ): Result<AnswerAck> {
+    ): Result<AnswerAck> = submitAnswerBatch(sessionToken, listOf(event)).map { it.acks.first() }
+
+    override suspend fun submitAnswerBatch(
+        sessionToken: String,
+        events: List<AnswerEvent>,
+    ): Result<AnswerBatchResult> {
         val currentConfig = _config.value
         if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
         if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
 
         return mutex.withLock {
             if (!sessionsByToken.containsKey(sessionToken)) {
                 return@withLock Result.failure(IllegalStateException("ERR-AUTH-08"))
             }
+            val now = timeProviderMs()
+            val acks = mutableListOf<AnswerAck>()
+            for (event in events) {
+                val priorOutcome = eventOutcomes[event.eventId]
+                if (priorOutcome != null) {
+                    acks.add(
+                        AnswerAck(
+                            eventId = event.eventId,
+                            questionId = event.questionId,
+                            sequenceNumber = event.sequenceNumber,
+                            serverTimeMs = now,
+                            duplicate = true,
+                            status = AnswerAckStatus.DUPLICATE,
+                            originalStatus = priorOutcome,
+                        )
+                    )
+                    continue
+                }
 
-            val alreadyAccepted = acceptedEvents.containsKey(event.eventId)
-            if (!alreadyAccepted) {
-                acceptedEvents[event.eventId] = event
-                val decoded = JsonSerialization.fromJson<AnswerPayload>(event.payloadJson)
-                if (decoded != null) {
-                    val existing = latestByQuestion[event.questionId]
-                    if (existing == null || event.sequenceNumber >= existing.first) {
-                        latestByQuestion[event.questionId] = event.sequenceNumber to decoded
+                val expected = lastAcceptedSequence + 1L
+                when {
+                    event.sequenceNumber > expected -> {
+                        acks.add(
+                            AnswerAck(
+                                eventId = event.eventId,
+                                questionId = event.questionId,
+                                sequenceNumber = event.sequenceNumber,
+                                serverTimeMs = now,
+                                duplicate = false,
+                                status = AnswerAckStatus.SEQUENCE_GAP,
+                                expectedSequence = expected,
+                            )
+                        )
+                    }
+
+                    event.sequenceNumber < expected -> {
+                        acks.add(
+                            AnswerAck(
+                                eventId = event.eventId,
+                                questionId = event.questionId,
+                                sequenceNumber = event.sequenceNumber,
+                                serverTimeMs = now,
+                                duplicate = false,
+                                status = AnswerAckStatus.REJECTED,
+                                reason = "Sequence already consumed",
+                            )
+                        )
+                    }
+
+                    currentConfig.simulateLateRejectAll || event.questionId in currentConfig.lateRejectedQuestionIds -> {
+                        lastAcceptedSequence = event.sequenceNumber
+                        eventOutcomes[event.eventId] = AnswerAckStatus.LATE_REJECTED
+                        acks.add(
+                            AnswerAck(
+                                eventId = event.eventId,
+                                questionId = event.questionId,
+                                sequenceNumber = event.sequenceNumber,
+                                serverTimeMs = now,
+                                duplicate = false,
+                                status = AnswerAckStatus.LATE_REJECTED,
+                                reason = "Received after deadline",
+                            )
+                        )
+                    }
+
+                    event.questionId in currentConfig.rejectedQuestionIds -> {
+                        lastAcceptedSequence = event.sequenceNumber
+                        eventOutcomes[event.eventId] = AnswerAckStatus.REJECTED
+                        acks.add(
+                            AnswerAck(
+                                eventId = event.eventId,
+                                questionId = event.questionId,
+                                sequenceNumber = event.sequenceNumber,
+                                serverTimeMs = now,
+                                duplicate = false,
+                                status = AnswerAckStatus.REJECTED,
+                                reason = "Invalid answer payload",
+                            )
+                        )
+                    }
+
+                    else -> {
+                        lastAcceptedSequence = event.sequenceNumber
+                        eventOutcomes[event.eventId] = AnswerAckStatus.ACCEPTED
+                        acceptedEvents[event.eventId] = event
+                        val decoded = JsonSerialization.fromJson<AnswerPayload>(event.payloadJson)
+                        if (decoded != null) {
+                            val existing = latestByQuestion[event.questionId]
+                            if (existing == null || event.sequenceNumber >= existing.first) {
+                                latestByQuestion[event.questionId] = event.sequenceNumber to decoded
+                            }
+                        }
+                        if (currentConfig.simulateDuplicateAcks) {
+                            acks.add(
+                                AnswerAck(
+                                    eventId = event.eventId,
+                                    questionId = event.questionId,
+                                    sequenceNumber = event.sequenceNumber,
+                                    serverTimeMs = now,
+                                    duplicate = true,
+                                    status = AnswerAckStatus.DUPLICATE,
+                                    originalStatus = AnswerAckStatus.ACCEPTED,
+                                )
+                            )
+                        } else {
+                            acks.add(
+                                AnswerAck(
+                                    eventId = event.eventId,
+                                    questionId = event.questionId,
+                                    sequenceNumber = event.sequenceNumber,
+                                    serverTimeMs = now,
+                                    duplicate = false,
+                                    status = AnswerAckStatus.ACCEPTED,
+                                )
+                            )
+                        }
                     }
                 }
             }
-
             Result.success(
-                AnswerAck(
-                    eventId = event.eventId,
-                    questionId = event.questionId,
-                    sequenceNumber = event.sequenceNumber,
-                    serverTimeMs = timeProviderMs(),
-                    duplicate = alreadyAccepted || currentConfig.simulateDuplicateAcks,
+                AnswerBatchResult(
+                    acks = acks,
+                    lastAcceptedSequence = lastAcceptedSequence,
+                    serverTimeMs = now,
                 )
             )
         }
@@ -365,19 +506,61 @@ class FakeExamServer(
         val currentConfig = _config.value
         if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
         if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
 
         return mutex.withLock {
             if (!sessionsByToken.containsKey(sessionToken)) {
                 return@withLock Result.failure(IllegalStateException("ERR-AUTH-09"))
             }
-            val highest = acceptedEvents.values.maxOfOrNull { it.sequenceNumber } ?: 0L
+            val now = timeProviderMs()
+            val accepted = latestByQuestion.map { (qId, seqAndPayload) ->
+                AcceptedServerAnswer(
+                    questionId = qId,
+                    payload = seqAndPayload.second,
+                    updatedAtMs = now,
+                )
+            }
             Result.success(
                 ResyncResponse(
                     acknowledgedEventIds = acceptedEvents.keys.toSet(),
-                    highestSequenceAcked = highest,
+                    highestSequenceAcked = lastAcceptedSequence,
                     heartbeat = currentHeartbeatLocked(currentConfig),
+                    acceptedAnswers = accepted,
                 )
             )
+        }
+    }
+
+    override suspend fun pollSubmissionStatus(
+        sessionToken: String,
+        request: SubmissionRequest,
+    ): SubmissionResult {
+        pollSubmissionCallCount += 1
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline || currentConfig.dropOnSubmit) {
+            return SubmissionResult.PendingConnection(supportCode = "ERR-SUB-10")
+        }
+        if (currentConfig.simulateForbiddenToken) {
+            return SubmissionResult.ServerRejected(
+                supportCode = "ERR-AUTH-FORBIDDEN",
+                message = "Access denied for this token type.",
+            )
+        }
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock SubmissionResult.ServerRejected(
+                    supportCode = "ERR-AUTH-EXPIRED",
+                    message = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
+                )
+            }
+            val existing = receiptsByIdempotencyKey[request.idempotencyKey]
+                ?: receiptsByIdempotencyKey.values.firstOrNull { it.sessionId == request.sessionId }
+            if (existing != null) {
+                SubmissionResult.Confirmed(existing)
+            } else {
+                SubmissionResult.PendingConnection(supportCode = "ERR-SUB-PENDING")
+            }
         }
     }
 
@@ -385,10 +568,17 @@ class FakeExamServer(
         sessionToken: String,
         request: SubmissionRequest,
     ): SubmissionResult {
+        submitExamCallCount += 1
         val currentConfig = _config.value
         if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
         if (currentConfig.isOffline || currentConfig.dropOnSubmit) {
             return SubmissionResult.PendingConnection(supportCode = "ERR-SUB-10")
+        }
+        if (currentConfig.simulateForbiddenToken) {
+            return SubmissionResult.ServerRejected(
+                supportCode = "ERR-AUTH-FORBIDDEN",
+                message = "Access denied for this token type.",
+            )
         }
 
         return mutex.withLock {
@@ -461,6 +651,7 @@ class FakeExamServer(
     ): Result<Unit> {
         val currentConfig = _config.value
         if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
         mutex.withLock {
             observableEvents.add(event)
         }

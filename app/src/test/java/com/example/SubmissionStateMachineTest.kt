@@ -142,4 +142,36 @@ class SubmissionStateMachineTest {
         assertEquals(1, dao.getAnswersSnapshot().size)
         assertNotNull(dao.getSession())
     }
+
+    @Test
+    fun `retrying a SUBMISSION_PENDING exam polls GET submission first and confirms without re-posting when server already committed`() = runTest {
+        repo.saveAnswerLocally("exam_bio_101", "sess", "q_1", AnswerPayload(selectedOptionId = "b")).getOrThrow()
+        // Drop first submit so repo enters SUBMISSION_PENDING with a saved idempotency key
+        server.updateConfig { it.copy(dropOnSubmit = true) }
+        val pending = repo.submitExam()
+        assertTrue(pending is SubmissionResult.PendingConnection)
+        val savedKey = dao.getSession()?.idempotencyKey!!
+        val submitCallsBeforeRetry = server.submitExamCallCount
+
+        // Simulate the server having actually committed that submission before the response dropped
+        server.updateConfig { it.copy(dropOnSubmit = false) }
+        val serverCommitted = server.submitExam(
+            token,
+            SubmissionRequest(
+                examId = "exam_bio_101",
+                sessionId = dao.getSession()!!.sessionId,
+                idempotencyKey = savedKey,
+                finalSequenceNumber = 1L,
+            ),
+        )
+        assertTrue(serverCommitted is SubmissionResult.Confirmed)
+        val submitCallsAfterServerCommit = server.submitExamCallCount
+
+        // Student taps Retry submission -> repository polls GET /v1/submission first and gets Confirmed without calling POST again
+        val recovered = repo.submitExam()
+        assertTrue(recovered is SubmissionResult.Confirmed)
+        assertEquals(1, server.pollSubmissionCallCount)
+        assertEquals(submitCallsAfterServerCommit, server.submitExamCallCount)
+        assertTrue(submitCallsAfterServerCommit > submitCallsBeforeRetry)
+    }
 }

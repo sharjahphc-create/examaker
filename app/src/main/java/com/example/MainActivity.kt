@@ -16,6 +16,7 @@ import com.example.ui.ExamRoute
 import com.example.ui.ExamViewModel
 import com.example.ui.components.SimulatorControlsDialog
 import com.example.ui.screens.ConfirmIdentityScreen
+import com.example.ui.screens.DatabaseRecoveryScreen
 import com.example.ui.screens.ExamScreen
 import com.example.ui.screens.JoinScreen
 import com.example.ui.screens.LoginScreen
@@ -55,6 +56,14 @@ class MainActivity : ComponentActivity() {
                 }
 
                 when (uiState.currentRoute) {
+                    ExamRoute.DATABASE_RECOVERY -> {
+                        DatabaseRecoveryScreen(
+                            supportCode = uiState.databaseErrorCode ?: "ERR-DB-MIGRATION",
+                            isLoading = uiState.isLoading,
+                            onConfirmEraseLocalData = viewModel::eraseLocalDatabaseAndReinitialize,
+                        )
+                    }
+
                     ExamRoute.JOIN -> {
                         JoinScreen(
                             state = uiState,

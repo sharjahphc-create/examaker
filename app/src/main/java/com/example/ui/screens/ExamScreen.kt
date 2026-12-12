@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.model.AnswerAckStatus
 import com.example.core.model.AnswerPayload
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamStatus
@@ -167,7 +168,7 @@ fun ExamScreen(
 
     if (state.showReviewDialog) {
         val answeredCount = exam.questions.count { q ->
-            val answer = state.answers[q.id]?.first
+            val answer = state.answers[q.id]?.payload
             answer != null && !answer.isEmpty()
         }
         val unansweredCount = exam.questions.size - answeredCount
@@ -489,22 +490,35 @@ fun ExamScreen(
                 ) {
                     itemsIndexed(exam.questions) { index, q ->
                         val answerEntry = state.answers[q.id]
-                        val isAnswered = answerEntry?.first?.isEmpty() == false
+                        val isAnswered = answerEntry?.payload?.isEmpty() == false
+                        val isRejected = answerEntry?.terminalStatus == AnswerAckStatus.REJECTED ||
+                            answerEntry?.terminalStatus == AnswerAckStatus.LATE_REJECTED
                         val isSelected = index == state.currentQuestionIndex
                         FilterChip(
                             selected = isSelected,
                             onClick = { onSelectQuestion(index) },
                             label = { Text("${index + 1}") },
-                            leadingIcon = if (isAnswered) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                            leadingIcon = when {
+                                isRejected -> {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = stringResource(R.string.save_state_rejected),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
-                            } else {
-                                null
+                                isAnswered -> {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                else -> null
                             },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -519,8 +533,9 @@ fun ExamScreen(
                     question = currentQuestion,
                     questionIndex = state.currentQuestionIndex,
                     totalQuestions = exam.questions.size,
-                    savedAnswer = currentSaved?.first,
-                    questionSaveState = currentSaved?.second,
+                    savedAnswer = currentSaved?.payload,
+                    questionSaveState = currentSaved?.saveState,
+                    terminalStatus = currentSaved?.terminalStatus,
                     loadedAssets = state.loadedAssets,
                     enabled = state.clock.examStatus == ExamStatus.ACTIVE,
                     onDiscreteAnswer = { payload -> onDiscreteAnswer(currentQuestion.id, payload) },
@@ -684,6 +699,7 @@ private fun QuestionCard(
     totalQuestions: Int,
     savedAnswer: AnswerPayload?,
     questionSaveState: SaveState?,
+    terminalStatus: AnswerAckStatus?,
     loadedAssets: Map<String, ByteArray>,
     enabled: Boolean,
     onDiscreteAnswer: (AnswerPayload) -> Unit,
@@ -716,13 +732,50 @@ private fun QuestionCard(
                         QuestionType.TRUE_FALSE -> R.string.exam_type_tf
                         QuestionType.SHORT_ANSWER -> R.string.exam_type_short
                     }
+                    val typeLabel = stringResource(typeRes)
+                    val subtitleText = question.points?.let { pts ->
+                        val formatted = if (pts % 1.0 == 0.0) pts.toLong().toString() else pts.toString()
+                        "$typeLabel · ${stringResource(R.string.exam_question_points, formatted)}"
+                    } ?: typeLabel
                     Text(
-                        text = stringResource(typeRes),
+                        text = subtitleText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 questionSaveState?.let { SaveStateBadge(saveState = it) }
+            }
+
+            if (terminalStatus == AnswerAckStatus.LATE_REJECTED || terminalStatus == AnswerAckStatus.REJECTED) {
+                val rejectionMessageRes = if (terminalStatus == AnswerAckStatus.LATE_REJECTED) {
+                    R.string.answer_late_rejected_message
+                } else {
+                    R.string.answer_rejected_message
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("question_rejected_notice_${question.id}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = stringResource(R.string.save_state_rejected),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(rejectionMessageRes),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
 
             HorizontalDivider()
@@ -830,11 +883,17 @@ private fun QuestionCard(
 
                 QuestionType.TRUE_FALSE -> {
                     val currentBool = savedAnswer?.booleanAnswer
+                    val trueLabel = question.options.firstOrNull {
+                        it.id.equals("true", ignoreCase = true) || it.id.equals("t", ignoreCase = true)
+                    }?.label ?: question.options.getOrNull(0)?.label ?: stringResource(R.string.exam_true)
+                    val falseLabel = question.options.firstOrNull {
+                        it.id.equals("false", ignoreCase = true) || it.id.equals("f", ignoreCase = true)
+                    }?.label ?: question.options.getOrNull(1)?.label ?: stringResource(R.string.exam_false)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        listOf(true to stringResource(R.string.exam_true), false to stringResource(R.string.exam_false))
+                        listOf(true to trueLabel, false to falseLabel)
                             .forEach { (value, label) ->
                                 val selected = currentBool == value
                                 Surface(
@@ -883,11 +942,25 @@ private fun QuestionCard(
                     OutlinedTextField(
                         value = localText,
                         onValueChange = { updated ->
-                            localText = updated
-                            onShortAnswerChanged(updated)
+                            val clamped = if (updated.length > AnswerPayload.MAX_SHORT_ANSWER_CHARS) {
+                                updated.take(AnswerPayload.MAX_SHORT_ANSWER_CHARS)
+                            } else {
+                                updated
+                            }
+                            localText = clamped
+                            onShortAnswerChanged(clamped)
                         },
                         enabled = enabled,
                         placeholder = { Text(stringResource(R.string.exam_short_answer_hint)) },
+                        supportingText = {
+                            Text(
+                                text = stringResource(
+                                    R.string.exam_short_answer_counter,
+                                    localText.length,
+                                    AnswerPayload.MAX_SHORT_ANSWER_CHARS,
+                                )
+                            )
+                        },
                         minLines = 4,
                         maxLines = 8,
                         modifier = Modifier

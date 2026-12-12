@@ -1,9 +1,12 @@
 package com.example.core.network
 
+import com.example.core.model.AcceptedServerAnswer
 import com.example.core.model.AnswerAck
 import com.example.core.model.AnswerAckStatus
+import com.example.core.model.AnswerBatchResult
 import com.example.core.model.AnswerEvent
 import com.example.core.model.AnswerPayload
+import com.example.core.model.ApiHttpException
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
@@ -18,6 +21,7 @@ import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.ResyncResponse
 import com.example.core.model.ServerConnectionResult
 import com.example.core.model.SessionExpiredException
+import com.example.core.model.SessionForbiddenException
 import com.example.core.model.SessionRevokeReason
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
@@ -49,7 +53,7 @@ import kotlin.math.roundToLong
 import kotlin.random.Random
 
 /**
- * Real HTTPS REST + WSS client implementing `openapi.yaml` (ExamMaker Student API v0.1.0-draft)
+ * Real HTTPS REST + WSS client implementing `api/openapi.yaml` (ExamMaker Student API v0.2.0-draft)
  * and `DECISIONS.md` TLS SPKI pinning + Ed25519 receipt verification.
  */
 class HttpExamServerApi(
@@ -268,11 +272,17 @@ class HttpExamServerApi(
                     val dto = JsonSerialization.fromJson<LoginResponseDto>(body)
                         ?: return@withContext StudentLoginResult.NetworkError("ERR-PARSE-LOGIN")
 
+                    val qrPk = currentEndpoint.receiptPublicKeyBase64Url
+                    if (!qrPk.isNullOrBlank() && dto.receiptPublicKey.isNotBlank() && qrPk != dto.receiptPublicKey) {
+                        SafeLogger.warn("Receipt public key from /v1/login disagreed with QR pk")
+                        return@withContext StudentLoginResult.KeyMismatch("ERR-PK-MISMATCH")
+                    }
+
                     activeSessionId = dto.sessionId
                     activeStudentId = dto.student.studentId
                     activeStudentName = dto.student.displayName
                     activeExamTitle = dto.exam.title
-                    activeReceiptPublicKey = currentEndpoint.receiptPublicKeyBase64Url ?: dto.receiptPublicKey
+                    activeReceiptPublicKey = qrPk ?: dto.receiptPublicKey
 
                     return@withContext StudentLoginResult.RosterMatch(
                         studentId = dto.student.studentId,
@@ -289,9 +299,14 @@ class HttpExamServerApi(
 
                 val err = JsonSerialization.fromJson<ApiErrorDto>(body)
                 when (response.code) {
-                    401, 403 -> when (err?.code) {
+                    401 -> when (err?.code) {
                         "ACCOUNT_LOCKED" -> StudentLoginResult.AccountLocked("ERR-AUTH-LOCKED")
                         else -> StudentLoginResult.InvalidCredentials("ERR-AUTH-05")
+                    }
+                    403 -> when (err?.code) {
+                        "ACCOUNT_LOCKED" -> StudentLoginResult.AccountLocked("ERR-AUTH-LOCKED")
+                        "FORBIDDEN" -> StudentLoginResult.Forbidden("ERR-AUTH-FORBIDDEN")
+                        else -> StudentLoginResult.Forbidden("ERR-AUTH-FORBIDDEN")
                     }
                     409 -> StudentLoginResult.SessionExists("ERR-AUTH-CONFLICT")
                     426 -> StudentLoginResult.VersionIncompatible("ERR-VER-03")
@@ -328,6 +343,9 @@ class HttpExamServerApi(
                     if (response.code == 401) {
                         throw SessionExpiredException()
                     }
+                    if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(body)?.code == "FORBIDDEN") {
+                        throw SessionForbiddenException()
+                    }
                     if (!response.isSuccessful) return@withContext false
                     if (confirmed) {
                         JsonSerialization.fromJson<SessionStateDto>(body)?.let { state ->
@@ -339,6 +357,8 @@ class HttpExamServerApi(
                     true
                 }
             } catch (e: SessionExpiredException) {
+                throw e
+            } catch (e: SessionForbiddenException) {
                 throw e
             } catch (e: IOException) {
                 false
@@ -368,8 +388,19 @@ class HttpExamServerApi(
                 }
                 if (!response.isSuccessful) {
                     val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    if (response.code == 403 && err?.code == "FORBIDDEN") {
+                        return@withContext Result.failure(SessionForbiddenException())
+                    }
+                    val retryMs = err?.retryAfterMs
+                        ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
                     return@withContext Result.failure(
-                        IllegalStateException(err?.message ?: "ERR-EXAM-${response.code}")
+                        ApiHttpException(
+                            httpCode = response.code,
+                            errorCode = err?.code ?: "ERR-EXAM-${response.code}",
+                            serverMessage = err?.message ?: "Exam is not currently available.",
+                            retryable = err?.retryable ?: (response.code >= 500),
+                            retryAfterMs = retryMs,
+                        )
                     )
                 }
 
@@ -391,6 +422,7 @@ class HttpExamServerApi(
                             )
                         },
                         assetIds = q.assetIds.orEmpty(),
+                        points = q.points,
                     )
                 }
 
@@ -445,6 +477,9 @@ class HttpExamServerApi(
                     if (response.code == 401) {
                         return@withContext Result.failure(SessionExpiredException())
                     }
+                    if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(body)?.code == "FORBIDDEN") {
+                        return@withContext Result.failure(SessionForbiddenException())
+                    }
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(IOException("HTTP ${response.code}"))
                     }
@@ -470,18 +505,28 @@ class HttpExamServerApi(
     override suspend fun submitAnswerEvent(
         sessionToken: String,
         event: AnswerEvent,
-    ): Result<AnswerAck> = submitAnswerBatch(sessionToken, listOf(event)).map { it.first() }
+    ): Result<AnswerAck> = submitAnswerBatch(sessionToken, listOf(event)).map { it.acks.first() }
 
     override suspend fun submitAnswerBatch(
         sessionToken: String,
         events: List<AnswerEvent>,
-    ): Result<List<AnswerAck>> = withContext(Dispatchers.IO) {
-        if (events.isEmpty()) return@withContext Result.success(emptyList())
+    ): Result<AnswerBatchResult> = withContext(Dispatchers.IO) {
+        if (events.isEmpty()) {
+            return@withContext Result.success(
+                AnswerBatchResult(
+                    acks = emptyList(),
+                    lastAcceptedSequence = lastKnownSeq,
+                    serverTimeMs = 0L,
+                )
+            )
+        }
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
 
         val allAcks = mutableListOf<AnswerAck>()
+        var highestConsumedSeq = lastKnownSeq
+        var latestServerTimeMs = 0L
         val eventLookup = events.associateBy { it.eventId }
 
         for (chunk in events.chunked(MAX_BATCH_EVENTS)) {
@@ -513,19 +558,35 @@ class HttpExamServerApi(
                     }
                     if (!response.isSuccessful) {
                         val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                        if (response.code == 403 && err?.code == "FORBIDDEN") {
+                            return@withContext Result.failure(SessionForbiddenException())
+                        }
+                        val retryMs = err?.retryAfterMs
+                            ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
                         return@withContext Result.failure(
-                            IOException(err?.message ?: "HTTP ${response.code}")
+                            ApiHttpException(
+                                httpCode = response.code,
+                                errorCode = err?.code ?: "ERR-HTTP-${response.code}",
+                                serverMessage = err?.message ?: "HTTP ${response.code}",
+                                retryable = err?.retryable ?: (response.code == 429 || response.code >= 500),
+                                retryAfterMs = retryMs,
+                            )
                         )
                     }
 
                     val batchResp = JsonSerialization.fromJson<AnswerBatchResponseDto>(respBody)
                         ?: return@withContext Result.failure(IOException("Invalid answers batch response"))
                     lastKnownSeq = maxOf(lastKnownSeq, batchResp.lastAcceptedSequence)
+                    highestConsumedSeq = maxOf(highestConsumedSeq, batchResp.lastAcceptedSequence)
+                    latestServerTimeMs = maxOf(latestServerTimeMs, batchResp.serverTimeMs)
 
                     for (ackDto in batchResp.acks) {
                         val matchingEvent = eventLookup[ackDto.eventId]
                         val ackStatus = runCatching { AnswerAckStatus.valueOf(ackDto.status) }
                             .getOrDefault(AnswerAckStatus.REJECTED)
+                        val originalStatus = ackDto.originalStatus?.let { raw ->
+                            runCatching { AnswerAckStatus.valueOf(raw) }.getOrNull()
+                        }
                         allAcks.add(
                             AnswerAck(
                                 eventId = ackDto.eventId,
@@ -534,6 +595,7 @@ class HttpExamServerApi(
                                 serverTimeMs = batchResp.serverTimeMs,
                                 duplicate = ackStatus == AnswerAckStatus.DUPLICATE,
                                 status = ackStatus,
+                                originalStatus = originalStatus,
                                 expectedSequence = ackDto.expectedSequence,
                                 reason = ackDto.reason,
                             )
@@ -544,7 +606,13 @@ class HttpExamServerApi(
                 return@withContext Result.failure(e)
             }
         }
-        Result.success(allAcks)
+        Result.success(
+            AnswerBatchResult(
+                acks = allAcks,
+                lastAcceptedSequence = highestConsumedSeq,
+                serverTimeMs = latestServerTimeMs,
+            )
+        )
     }
 
     override suspend fun resyncState(
@@ -565,11 +633,13 @@ class HttpExamServerApi(
                 examStatus = parseExamStatus(dto.examStatus),
             )
             val subResult = dto.submission?.let { mapSubmissionResultDto(it, endpoint) }
+            val acceptedAnswers = dto.acceptedAnswers.orEmpty().mapNotNull(::parseAcceptedAnswerDto)
             ResyncResponse(
                 acknowledgedEventIds = emptySet(),
                 highestSequenceAcked = dto.lastAcceptedSequence,
                 heartbeat = heartbeat,
                 submission = subResult,
+                acceptedAnswers = acceptedAnswers,
             )
         }
     }
@@ -631,6 +701,12 @@ class HttpExamServerApi(
                 }
                 if (!response.isSuccessful) {
                     val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    if (response.code == 403 && err?.code == "FORBIDDEN") {
+                        return SubmissionResult.ServerRejected(
+                            supportCode = "ERR-AUTH-FORBIDDEN",
+                            message = err.message.ifBlank { "Access denied for this token type." },
+                        )
+                    }
                     return if (err?.retryable == true || response.code >= 500) {
                         SubmissionResult.PendingConnection("ERR-SUB-${response.code}")
                     } else {
@@ -704,39 +780,53 @@ class HttpExamServerApi(
     override suspend fun reportObservableEvent(
         sessionToken: String,
         event: ObservableEvent,
+    ): Result<Unit> = reportObservableEventBatch(sessionToken, listOf(event))
+
+    override suspend fun reportObservableEventBatch(
+        sessionToken: String,
+        events: List<ObservableEvent>,
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (events.isEmpty()) return@withContext Result.success(Unit)
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
-        val bodyJson = JsonSerialization.toJson(
-            LifecycleBatchRequestDto(
-                events = listOf(
-                    LifecycleEventDto(
-                        eventId = event.eventId,
-                        type = event.type.name,
-                        clientTimestampMs = event.clientTimestampMs,
-                        durationMs = event.durationMs,
-                    )
+        for (chunk in events.chunked(MAX_BATCH_EVENTS)) {
+            val bodyJson = JsonSerialization.toJson(
+                LifecycleBatchRequestDto(
+                    events = chunk.map { event ->
+                        LifecycleEventDto(
+                            eventId = event.eventId,
+                            type = event.type.name,
+                            clientTimestampMs = event.clientTimestampMs,
+                            durationMs = event.durationMs,
+                        )
+                    }
                 )
             )
-        )
-        val request = Request.Builder()
-            .url("${baseHttpsUrl(endpoint)}/v1/lifecycle-events")
-            .header("Authorization", "Bearer $sessionToken")
-            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
+            val request = Request.Builder()
+                .url("${baseHttpsUrl(endpoint)}/v1/lifecycle-events")
+                .header("Authorization", "Bearer $sessionToken")
+                .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (response.code == 401) {
-                    return@withContext Result.failure(SessionExpiredException())
+            try {
+                client.newCall(request).execute().use { response ->
+                    val respBody = response.body?.string().orEmpty()
+                    if (response.code == 401) {
+                        return@withContext Result.failure(SessionExpiredException())
+                    }
+                    if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(respBody)?.code == "FORBIDDEN") {
+                        return@withContext Result.failure(SessionForbiddenException())
+                    }
+                    if (!response.isSuccessful) {
+                        return@withContext Result.failure(IOException("HTTP ${response.code}"))
+                    }
                 }
-                if (response.isSuccessful) Result.success(Unit)
-                else Result.failure(IOException("HTTP ${response.code}"))
+            } catch (e: IOException) {
+                return@withContext Result.failure(e)
             }
-        } catch (e: IOException) {
-            Result.failure(e)
         }
+        Result.success(Unit)
     }
 
     override suspend fun fetchAssetBytes(
@@ -757,6 +847,13 @@ class HttpExamServerApi(
             client.newCall(request).execute().use { response ->
                 if (response.code == 401) {
                     return@withContext Result.failure(SessionExpiredException())
+                }
+                if (response.code == 403) {
+                    val errBody = response.body?.string().orEmpty()
+                    if (JsonSerialization.fromJson<ApiErrorDto>(errBody)?.code == "FORBIDDEN") {
+                        return@withContext Result.failure(SessionForbiddenException())
+                    }
+                    return@withContext Result.failure(IOException("HTTP 403"))
                 }
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(IOException("HTTP ${response.code}"))
@@ -781,6 +878,7 @@ class HttpExamServerApi(
         var currentSocket: WebSocket? = null
         val reconnectJob = launch(Dispatchers.IO) {
             var failures = 0
+            var hasConnectedOnce = false
             while (isActive) {
                 val request = Request.Builder()
                     .url("wss://${endpoint.host}:${endpoint.port}/v1/live")
@@ -793,6 +891,11 @@ class HttpExamServerApi(
                     object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             failures = 0
+                            if (hasConnectedOnce) {
+                                // Per api/openapi.yaml x-websocket.rules: trigger GET /v1/session/state after reconnect
+                                trySend(LiveServerEvent.Reconnected)
+                            }
+                            hasConnectedOnce = true
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -806,8 +909,11 @@ class HttpExamServerApi(
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                            val unauthorized = response?.code == 401
-                            if (unauthorized) {
+                            val code = response?.code
+                            val unauthorized = code == 401 || code == 403
+                            if (code == 403) {
+                                trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.FORBIDDEN))
+                            } else if (code == 401) {
                                 trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.EXPIRED_OR_UNKNOWN))
                             }
                             socketClosedSignal.complete(unauthorized)
@@ -866,6 +972,9 @@ class HttpExamServerApi(
                 if (response.code == 401) {
                     return Result.failure(SessionExpiredException())
                 }
+                if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(body)?.code == "FORBIDDEN") {
+                    return Result.failure(SessionForbiddenException())
+                }
                 if (!response.isSuccessful) {
                     return Result.failure(IOException("HTTP ${response.code}"))
                 }
@@ -903,6 +1012,34 @@ class HttpExamServerApi(
         payload.selectedOptionIds.isNotEmpty() -> QuestionType.MULTIPLE_SELECT
         payload.booleanAnswer != null -> QuestionType.TRUE_FALSE
         else -> QuestionType.SHORT_ANSWER
+    }
+
+    private fun parseAcceptedAnswerDto(dto: AcceptedAnswerDto): AcceptedServerAnswer? {
+        val map = dto.payload
+        val cleared = map["cleared"] as? Boolean == true
+        if (cleared) {
+            return AcceptedServerAnswer(
+                questionId = dto.questionId,
+                payload = AnswerPayload(isCleared = true),
+                updatedAtMs = dto.updatedAtMs,
+            )
+        }
+        val typeStr = map["type"] as? String ?: return null
+        val payload = when (typeStr) {
+            "SINGLE_CHOICE" -> AnswerPayload(selectedOptionId = map["selected"] as? String)
+            "MULTIPLE_SELECT" -> {
+                val list = (map["selected"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+                AnswerPayload(selectedOptionIds = list)
+            }
+            "TRUE_FALSE" -> AnswerPayload(booleanAnswer = map["value"] as? Boolean)
+            "SHORT_ANSWER" -> AnswerPayload(textAnswer = map["text"] as? String)
+            else -> return null
+        }
+        return AcceptedServerAnswer(
+            questionId = dto.questionId,
+            payload = payload,
+            updatedAtMs = dto.updatedAtMs,
+        )
     }
 
     private fun parseExamStatus(raw: String): ExamStatus =

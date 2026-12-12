@@ -21,6 +21,18 @@ interface ExamDao {
     @Query("UPDATE local_answers SET saveState = :saveState WHERE questionId = :questionId AND latestSequenceNumber <= :maxSeq")
     suspend fun updateAnswerSaveState(questionId: String, saveState: String, maxSeq: Long)
 
+    @Query(
+        "UPDATE local_answers SET saveState = :saveState, terminalStatus = :terminalStatus, terminalReason = :terminalReason " +
+            "WHERE questionId = :questionId AND latestSequenceNumber <= :maxSeq"
+    )
+    suspend fun updateAnswerTerminalState(
+        questionId: String,
+        saveState: String,
+        terminalStatus: String?,
+        terminalReason: String?,
+        maxSeq: Long,
+    )
+
     @Query("UPDATE local_answers SET saveState = :newState WHERE saveState = :currentState")
     suspend fun replaceAnswerSaveState(currentState: String, newState: String)
 
@@ -39,6 +51,12 @@ interface ExamDao {
 
     @Query("UPDATE queued_answer_events SET status = :status, retryCount = :retryCount, lastAttemptMs = :attemptMs WHERE eventId = :eventId")
     suspend fun updateEventStatus(eventId: String, status: String, retryCount: Int, attemptMs: Long)
+
+    @Query("DELETE FROM queued_answer_events WHERE eventId = :eventId")
+    suspend fun deleteEvent(eventId: String)
+
+    @Query("DELETE FROM queued_answer_events WHERE sequenceNumber <= :lastAcceptedSeq")
+    suspend fun pruneEventsUpToSequence(lastAcceptedSeq: Long)
 
     @Query("UPDATE queued_answer_events SET status = :pendingStatus WHERE status = :inFlightStatus")
     suspend fun resetInFlightEventsToPending(
@@ -84,6 +102,18 @@ interface ExamDao {
     @Query("DELETE FROM active_session")
     suspend fun clearSession()
 
+    @Query("DELETE FROM queued_lifecycle_events")
+    suspend fun clearLifecycleEvents()
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertLifecycleEvent(event: QueuedLifecycleEventEntity)
+
+    @Query("SELECT * FROM queued_lifecycle_events WHERE sent = 0 ORDER BY clientTimestampMs ASC LIMIT 50")
+    suspend fun getUnsentLifecycleEvents(): List<QueuedLifecycleEventEntity>
+
+    @Query("UPDATE queued_lifecycle_events SET sent = 1 WHERE eventId IN (:eventIds)")
+    suspend fun markLifecycleEventsSent(eventIds: List<String>)
+
     @Transaction
     suspend fun saveAnswerAndEnqueueEvent(
         answer: LocalAnswerEntity,
@@ -100,6 +130,7 @@ interface ExamDao {
         clearAnswers()
         clearQueue()
         clearSession()
+        clearLifecycleEvents()
     }
 
     // Encrypted receipt-only retention (DECISIONS.md Q12)

@@ -3,6 +3,7 @@ package com.example
 import com.example.core.data.ExamDao
 import com.example.core.data.LocalAnswerEntity
 import com.example.core.data.QueuedEventEntity
+import com.example.core.data.QueuedLifecycleEventEntity
 import com.example.core.data.SavedReceiptEntity
 import com.example.core.data.SessionStateEntity
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +18,7 @@ class FakeExamDao : ExamDao {
     private val queue = MutableStateFlow<Map<String, QueuedEventEntity>>(emptyMap())
     private val session = MutableStateFlow<SessionStateEntity?>(null)
     private val savedReceipts = MutableStateFlow<Map<String, SavedReceiptEntity>>(emptyMap())
+    private val lifecycleEvents = MutableStateFlow<Map<String, QueuedLifecycleEventEntity>>(emptyMap())
 
     override fun observeAnswers(): Flow<List<LocalAnswerEntity>> =
         answers.map { it.values.toList() }
@@ -35,6 +37,27 @@ class FakeExamDao : ExamDao {
             val current = answers.value[questionId] ?: return@withLock
             if (current.latestSequenceNumber <= maxSeq) {
                 answers.value = answers.value + (questionId to current.copy(saveState = saveState))
+            }
+        }
+    }
+
+    override suspend fun updateAnswerTerminalState(
+        questionId: String,
+        saveState: String,
+        terminalStatus: String?,
+        terminalReason: String?,
+        maxSeq: Long,
+    ) {
+        mutex.withLock {
+            val current = answers.value[questionId] ?: return@withLock
+            if (current.latestSequenceNumber <= maxSeq) {
+                answers.value = answers.value + (
+                    questionId to current.copy(
+                        saveState = saveState,
+                        terminalStatus = terminalStatus,
+                        terminalReason = terminalReason,
+                    )
+                    )
             }
         }
     }
@@ -79,6 +102,18 @@ class FakeExamDao : ExamDao {
                     lastAttemptMs = attemptMs,
                 )
                 )
+        }
+    }
+
+    override suspend fun deleteEvent(eventId: String) {
+        mutex.withLock {
+            queue.value = queue.value - eventId
+        }
+    }
+
+    override suspend fun pruneEventsUpToSequence(lastAcceptedSeq: Long) {
+        mutex.withLock {
+            queue.value = queue.value.filterValues { it.sequenceNumber > lastAcceptedSeq }
         }
     }
 
@@ -143,6 +178,35 @@ class FakeExamDao : ExamDao {
 
     override suspend fun clearSession() {
         mutex.withLock { session.value = null }
+    }
+
+    override suspend fun clearLifecycleEvents() {
+        mutex.withLock { lifecycleEvents.value = emptyMap() }
+    }
+
+    override suspend fun insertLifecycleEvent(event: QueuedLifecycleEventEntity) {
+        mutex.withLock {
+            if (!lifecycleEvents.value.containsKey(event.eventId)) {
+                lifecycleEvents.value = lifecycleEvents.value + (event.eventId to event)
+            }
+        }
+    }
+
+    override suspend fun getUnsentLifecycleEvents(): List<QueuedLifecycleEventEntity> =
+        mutex.withLock {
+            lifecycleEvents.value.values
+                .filter { !it.sent }
+                .sortedBy { it.clientTimestampMs }
+                .take(50)
+        }
+
+    override suspend fun markLifecycleEventsSent(eventIds: List<String>) {
+        val idSet = eventIds.toSet()
+        mutex.withLock {
+            lifecycleEvents.value = lifecycleEvents.value.mapValues { (id, ev) ->
+                if (id in idSet) ev.copy(sent = true) else ev
+            }
+        }
     }
 
     override fun observeSavedReceipts(nowMs: Long): Flow<List<SavedReceiptEntity>> =

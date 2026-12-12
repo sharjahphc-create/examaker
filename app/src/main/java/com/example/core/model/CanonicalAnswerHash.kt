@@ -6,7 +6,7 @@ import java.security.MessageDigest
 
 /**
  * Produces canonical OpenAPI AnswerPayload JSON (keys sorted alphabetically, no whitespace, UTF-8)
- * and computes `answersSha256Hex` matching `openapi.yaml` `x-test-vectors.answersHash`.
+ * and computes `answersSha256Hex` matching `api/openapi.yaml` `x-test-vectors.answersHash`.
  */
 object CanonicalAnswerHash {
 
@@ -46,7 +46,7 @@ object CanonicalAnswerHash {
     }
 
     /**
-     * Exact algorithm from `openapi.yaml` `x-test-vectors.answersHash`:
+     * Exact algorithm from `api/openapi.yaml` `x-test-vectors.answersHash`:
      * - Omit cleared/empty answers
      * - Sort by questionId ascending
      * - One line per question: `<questionId>\t<canonicalJson>\n`

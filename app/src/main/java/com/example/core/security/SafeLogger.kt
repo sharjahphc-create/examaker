@@ -17,5 +17,10 @@ object SafeLogger {
     }
 
     fun redact(input: String): String =
-        input.replace(Regex("(?i)(pin|token|password|secret)=[^&\\s,;]+"), "$1=[REDACTED]")
+        input
+            .replace(Regex("(?i)Bearer\\s+[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]")
+            .replace(
+                Regex("(?i)(\"?(?:pin|token|sessionToken|password|secret|authorization|privateKey)\"?\\s*[:=]\\s*)\"?[^&\\s,;}\"]+\"?"),
+                "$1[REDACTED]",
+            )
 }

@@ -129,6 +129,12 @@ fun SaveStateBadge(
             semantic.dangerFg,
             semantic.dangerBg,
         )
+        SaveState.REJECTED -> Quad(
+            R.string.save_state_rejected,
+            Icons.Filled.ErrorOutline,
+            semantic.dangerFg,
+            semantic.dangerBg,
+        )
         SaveState.SUBMITTING -> Quad(
             R.string.save_state_submitting,
             Icons.Filled.HourglassTop,

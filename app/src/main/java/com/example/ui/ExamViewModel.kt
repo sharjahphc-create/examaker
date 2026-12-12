@@ -1,9 +1,11 @@
 package com.example.ui
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.core.data.DatabaseOpenResult
 import com.example.core.data.DeviceCareMonitor
 import com.example.core.data.DeviceHealthStatus
 import com.example.core.data.ExamDatabase
@@ -12,16 +14,19 @@ import com.example.core.data.NoticePreferences
 import com.example.core.data.PersistedSubmissionState
 import com.example.core.data.SyncStatusSnapshot
 import com.example.core.model.AnswerPayload
+import com.example.core.model.ApiHttpException
 import com.example.core.model.ClientError
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
 import com.example.core.model.LiveServerEvent
+import com.example.core.model.LocalAnswerState
 import com.example.core.model.ObservableEventType
 import com.example.core.model.SaveState
 import com.example.core.model.SavedReceiptRecord
 import com.example.core.model.ServerConnectionResult
 import com.example.core.model.SessionExpiredException
+import com.example.core.model.SessionForbiddenException
 import com.example.core.model.SessionRevokeReason
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
@@ -35,6 +40,7 @@ import com.example.core.network.RoutingExamServerApi
 import com.example.core.security.CryptoUnavailableException
 import com.example.core.security.KeystoreCryptoManager
 import com.example.core.time.ExamClockSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,8 +51,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ExamRoute {
+    DATABASE_RECOVERY,
     JOIN,
     LOGIN,
     CONFIRM_IDENTITY,
@@ -57,6 +65,7 @@ enum class ExamRoute {
 data class ExamUiState(
     val currentRoute: ExamRoute = ExamRoute.JOIN,
     val isLoading: Boolean = false,
+    val databaseErrorCode: String? = null,
     val noticeAcknowledged: Boolean = false,
     val showNoticeDialog: Boolean = false,
 
@@ -84,7 +93,7 @@ data class ExamUiState(
     val studentId: String = "",
     val exam: ExamPackage? = null,
     val currentQuestionIndex: Int = 0,
-    val answers: Map<String, Pair<AnswerPayload, SaveState>> = emptyMap(),
+    val answers: Map<String, LocalAnswerState> = emptyMap(),
     val loadedAssets: Map<String, ByteArray> = emptyMap(),
     val clock: ExamClockSnapshot = ExamClockSnapshot(),
     val syncStatus: SyncStatusSnapshot = SyncStatusSnapshot(),
@@ -112,16 +121,12 @@ data class ExamUiState(
 
 class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val database = ExamDatabase.getInstance(application)
     private val crypto = KeystoreCryptoManager()
     val fakeServer = FakeExamServer()
     private val httpServer = HttpExamServerApi()
     private val serverRouter = RoutingExamServerApi(httpApi = httpServer, fakeApi = fakeServer)
-    private val repository = ExamRepository(
-        dao = database.examDao(),
-        serverApi = serverRouter,
-        crypto = crypto,
-    )
+    private var database: ExamDatabase? = null
+    private var repository: ExamRepository? = null
     private val noticePrefs = NoticePreferences(application)
     private val deviceCareMonitor = DeviceCareMonitor(application)
 
@@ -131,6 +136,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     val serverConfig: StateFlow<FakeServerConfig> = fakeServer.config
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FakeServerConfig())
 
+    private var repoCollectorsJob: Job? = null
     private var heartbeatJob: Job? = null
     private var liveEventsJob: Job? = null
     private var retrySyncJob: Job? = null
@@ -138,6 +144,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     private var shortAnswerDebounceJob: Job? = null
     private var reportedLowBattery = false
     private var reportedLowStorage = false
+    private var backgroundedAtElapsedMs: Long? = null
 
     init {
         viewModelScope.launch {
@@ -145,81 +152,158 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(noticeAcknowledged = acked) }
             }
         }
-        viewModelScope.launch {
-            repository.answersFlow.collect { map ->
-                _uiState.update { it.copy(answers = map) }
-            }
-        }
-        viewModelScope.launch {
-            repository.savedReceiptsFlow.collect { list ->
-                _uiState.update { it.copy(savedReceipts = list) }
-            }
-        }
-        viewModelScope.launch {
-            repository.syncStatusFlow.collect { sync ->
-                _uiState.update { it.copy(syncStatus = sync) }
-            }
-        }
-        viewModelScope.launch {
-            repository.sessionExpired.collect { expired ->
-                if (expired && _uiState.value.currentRoute != ExamRoute.JOIN) {
-                    handleSessionExpiredFromServer()
-                }
-            }
-        }
-        viewModelScope.launch {
-            repository.confirmedReceipt.collect { receipt ->
-                if (receipt != null) {
-                    stopExamLoops()
-                    _uiState.update {
-                        it.copy(
-                            currentRoute = ExamRoute.RECEIPT,
-                            receipt = receipt,
-                            loadedAssets = emptyMap(),
-                            showReviewDialog = false,
-                            showSubmissionPendingDialog = false,
-                            isAutoFinalizingEndedExam = false,
-                        )
-                    }
-                }
-            }
-        }
-        restoreIfProcessKilled()
+        initializeDatabaseAndRestore()
         refreshDeviceHealth()
     }
 
-    private fun restoreIfProcessKilled() {
+    private fun initializeDatabaseAndRestore() {
         viewModelScope.launch {
-            val restoreResult = repository.restoreSessionIfPresent()
-            restoreResult.fold(
-                onSuccess = { restored ->
-                    if (restored == null) return@fold
+            when (val openResult = withContext(Dispatchers.IO) { ExamDatabase.openAndVerify(getApplication()) }) {
+                is DatabaseOpenResult.Ready -> {
+                    attachDatabase(openResult.database)
+                    restoreIfProcessKilled()
+                }
+                is DatabaseOpenResult.MigrationFailed -> {
+                    stopExamLoops()
+                    repoCollectorsJob?.cancel()
+                    database = null
+                    repository = null
                     _uiState.update {
                         it.copy(
-                            currentRoute = ExamRoute.EXAM,
-                            useSimulator = restored.endpoint.useSimulator,
-                            pendingEndpoint = restored.endpoint,
-                            connectedServerName = "${restored.endpoint.host}:${restored.endpoint.port}",
-                            connectedExamTitle = restored.exam.title,
-                            isPracticeMode = restored.exam.isPracticeMode,
-                            studentId = restored.studentId,
-                            studentName = restored.studentName,
-                            exam = restored.exam,
-                            clock = repository.serverClock.currentSnapshot(),
-                            showSubmissionPendingDialog = restored.submissionState == PersistedSubmissionState.SUBMISSION_PENDING,
+                            currentRoute = ExamRoute.DATABASE_RECOVERY,
+                            isLoading = false,
+                            databaseErrorCode = openResult.supportCode,
                         )
                     }
-                    startExamLoops()
-                    prefetchExamAssets(restored.exam)
-                    repository.resyncAfterReconnect()
-                },
-                onFailure = { err ->
-                    if (err is CryptoUnavailableException) {
-                        showCryptoUnavailableError()
-                    }
-                },
-            )
+                }
+            }
         }
+    }
+
+    fun eraseLocalDatabaseAndReinitialize() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            stopExamLoops()
+            repoCollectorsJob?.cancel()
+            val openResult = withContext(Dispatchers.IO) {
+                ExamDatabase.eraseLocalDatabaseExplicitly(getApplication())
+            }
+            when (openResult) {
+                is DatabaseOpenResult.Ready -> {
+                    attachDatabase(openResult.database)
+                    _uiState.update { prev ->
+                        ExamUiState(
+                            currentRoute = ExamRoute.JOIN,
+                            noticeAcknowledged = prev.noticeAcknowledged,
+                            useSimulator = prev.useSimulator,
+                            deviceHealth = deviceCareMonitor.inspect(),
+                            isWindowFlagSecureActive = prev.isWindowFlagSecureActive,
+                        )
+                    }
+                }
+                is DatabaseOpenResult.MigrationFailed -> {
+                    _uiState.update {
+                        it.copy(
+                            currentRoute = ExamRoute.DATABASE_RECOVERY,
+                            isLoading = false,
+                            databaseErrorCode = openResult.supportCode,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun attachDatabase(db: ExamDatabase) {
+        database = db
+        val repo = ExamRepository(
+            dao = db.examDao(),
+            serverApi = serverRouter,
+            crypto = crypto,
+        )
+        repository = repo
+        repoCollectorsJob?.cancel()
+        repoCollectorsJob = viewModelScope.launch {
+            launch {
+                repo.answersFlow.collect { map ->
+                    _uiState.update { it.copy(answers = map) }
+                }
+            }
+            launch {
+                repo.savedReceiptsFlow.collect { list ->
+                    _uiState.update { it.copy(savedReceipts = list) }
+                }
+            }
+            launch {
+                repo.syncStatusFlow.collect { sync ->
+                    _uiState.update { it.copy(syncStatus = sync) }
+                }
+            }
+            launch {
+                repo.sessionExpired.collect { expired ->
+                    if (expired && _uiState.value.currentRoute != ExamRoute.JOIN) {
+                        handleSessionExpiredFromServer()
+                    }
+                }
+            }
+            launch {
+                repo.sessionForbidden.collect { forbidden ->
+                    if (forbidden && _uiState.value.currentRoute != ExamRoute.JOIN) {
+                        handleSessionForbiddenFromServer()
+                    }
+                }
+            }
+            launch {
+                repo.confirmedReceipt.collect { receipt ->
+                    if (receipt != null) {
+                        stopExamLoops()
+                        _uiState.update {
+                            it.copy(
+                                currentRoute = ExamRoute.RECEIPT,
+                                receipt = receipt,
+                                loadedAssets = emptyMap(),
+                                showReviewDialog = false,
+                                showSubmissionPendingDialog = false,
+                                isAutoFinalizingEndedExam = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreIfProcessKilled() {
+        val repo = repository ?: return
+        val restoreResult = repo.restoreSessionIfPresent()
+        restoreResult.fold(
+            onSuccess = { restored ->
+                if (restored == null) return@fold
+                _uiState.update {
+                    it.copy(
+                        currentRoute = ExamRoute.EXAM,
+                        useSimulator = restored.endpoint.useSimulator,
+                        pendingEndpoint = restored.endpoint,
+                        connectedServerName = "${restored.endpoint.host}:${restored.endpoint.port}",
+                        connectedExamTitle = restored.exam.title,
+                        isPracticeMode = restored.exam.isPracticeMode,
+                        studentId = restored.studentId,
+                        studentName = restored.studentName,
+                        exam = restored.exam,
+                        clock = repo.serverClock.currentSnapshot(),
+                        showSubmissionPendingDialog = restored.submissionState == PersistedSubmissionState.SUBMISSION_PENDING,
+                    )
+                }
+                startExamLoops()
+                prefetchExamAssets(restored.exam)
+                repo.resyncAfterReconnect()
+            },
+            onFailure = { err ->
+                if (err is CryptoUnavailableException) {
+                    showCryptoUnavailableError()
+                }
+            },
+        )
     }
 
     fun setSimulatorMode(enabled: Boolean) {
@@ -252,13 +336,13 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
             if (status.isLowBattery && !reportedLowBattery) {
                 reportedLowBattery = true
                 viewModelScope.launch {
-                    repository.reportObservableEvent(ObservableEventType.LOW_BATTERY)
+                    repository?.reportObservableEvent(ObservableEventType.LOW_BATTERY)
                 }
             }
             if (status.isLowStorage && !reportedLowStorage) {
                 reportedLowStorage = true
                 viewModelScope.launch {
-                    repository.reportObservableEvent(ObservableEventType.LOW_STORAGE)
+                    repository?.reportObservableEvent(ObservableEventType.LOW_STORAGE)
                 }
             }
         }
@@ -270,7 +354,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isWindowFlagSecureActive = effectiveActive) }
         if (!effectiveActive && _uiState.value.requiresScreenProtection) {
             viewModelScope.launch {
-                repository.reportObservableEvent(
+                repository?.reportObservableEvent(
                     ObservableEventType.SCREEN_PROTECTION_UNAVAILABLE,
                     detail = "FLAG_SECURE not active on window",
                 )
@@ -313,13 +397,13 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markReceiptSaved(receiptId: String) {
         viewModelScope.launch {
-            repository.markReceiptSaved(receiptId)
+            repository?.markReceiptSaved(receiptId)
         }
     }
 
     fun deleteSavedReceipt(receiptId: String) {
         viewModelScope.launch {
-            repository.deleteSavedReceipt(receiptId)
+            repository?.deleteSavedReceipt(receiptId)
         }
     }
 
@@ -383,9 +467,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun connectEndpoint(endpoint: ExamServerEndpoint) {
         val ctx = getApplication<Application>()
+        val repo = repository ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            when (val res = repository.connectToServer(endpoint, HttpExamServerApi.CLIENT_API_VERSION)) {
+            when (val res = repo.connectToServer(endpoint, HttpExamServerApi.CLIENT_API_VERSION)) {
                 is ServerConnectionResult.Connected -> {
                     val pinnedEndpoint = endpoint.copy(
                         certFingerprint = endpoint.certFingerprint ?: res.capturedSpkiFingerprintHex,
@@ -441,12 +526,13 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is ServerConnectionResult.RateLimited -> {
+                    val waitMessage = formatRateLimitMessage(ctx, res.retryAfterMs)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             error = ClientError(
                                 title = ctx.getString(R.string.join_headline),
-                                message = ctx.getString(R.string.error_rate_limited),
+                                message = waitMessage,
                                 nextStep = ctx.getString(R.string.action_retry),
                                 supportCode = res.supportCode,
                             ),
@@ -529,9 +615,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val repo = repository ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null, notMeAlertSent = false) }
-            when (val res = repository.login(endpoint, state.studentIdInput, state.pinInput)) {
+            when (val res = repo.login(endpoint, state.studentIdInput, state.pinInput)) {
                 is StudentLoginResult.RosterMatch -> {
                     val updatedEndpoint = if (res.receiptPublicKeyBase64Url != null && endpoint.receiptPublicKeyBase64Url == null) {
                         endpoint.copy(receiptPublicKeyBase64Url = res.receiptPublicKeyBase64Url)
@@ -557,6 +644,21 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                             error = ClientError(
                                 title = ctx.getString(R.string.login_headline),
                                 message = ctx.getString(R.string.login_invalid_credentials),
+                                nextStep = ctx.getString(R.string.login_submit_button),
+                                supportCode = res.supportCode,
+                            ),
+                        )
+                    }
+                }
+
+                is StudentLoginResult.Forbidden -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            pinInput = "",
+                            error = ClientError(
+                                title = ctx.getString(R.string.login_headline),
+                                message = ctx.getString(R.string.login_session_forbidden),
                                 nextStep = ctx.getString(R.string.login_submit_button),
                                 supportCode = res.supportCode,
                             ),
@@ -594,6 +696,21 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                is StudentLoginResult.KeyMismatch -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            pinInput = "",
+                            error = ClientError(
+                                title = ctx.getString(R.string.login_headline),
+                                message = ctx.getString(R.string.error_cert_mismatch),
+                                nextStep = ctx.getString(R.string.action_close),
+                                supportCode = res.supportCode,
+                            ),
+                        )
+                    }
+                }
+
                 is StudentLoginResult.VersionIncompatible -> {
                     _uiState.update {
                         it.copy(
@@ -609,12 +726,13 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 is StudentLoginResult.RateLimited -> {
+                    val waitMessage = formatRateLimitMessage(ctx, res.retryAfterMs)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             error = ClientError(
                                 title = ctx.getString(R.string.login_headline),
-                                message = ctx.getString(R.string.error_rate_limited),
+                                message = waitMessage,
                                 nextStep = ctx.getString(R.string.action_retry),
                                 supportCode = res.supportCode,
                             ),
@@ -649,9 +767,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         val endpoint = state.pendingEndpoint ?: return
         val match = state.pendingLoginMatch ?: return
 
+        val repo = repository ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
-            val result = repository.confirmIdentityAndLoadExam(endpoint, match, isMe)
+            val result = repo.confirmIdentityAndLoadExam(endpoint, match, isMe)
             result.fold(
                 onSuccess = { exam ->
                     if (!isMe || exam == null) {
@@ -676,7 +795,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                                 isPracticeMode = exam.isPracticeMode,
                                 currentQuestionIndex = 0,
                                 loadedAssets = emptyMap(),
-                                clock = repository.serverClock.currentSnapshot(),
+                                clock = repo.serverClock.currentSnapshot(),
                                 currentRoute = ExamRoute.EXAM,
                                 showNoticeDialog = !it.noticeAcknowledged,
                             )
@@ -694,6 +813,28 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                         is SessionExpiredException -> {
                             _uiState.update { it.copy(isLoading = false, pendingLoginMatch = null) }
                             handleSessionExpiredFromServer()
+                        }
+                        is SessionForbiddenException -> {
+                            _uiState.update { it.copy(isLoading = false, pendingLoginMatch = null) }
+                            handleSessionForbiddenFromServer()
+                        }
+                        is ApiHttpException -> {
+                            val message = when {
+                                err.errorCode == "EXAM_NOT_STARTED" -> ctx.getString(R.string.exam_not_started_banner)
+                                err.httpCode == 429 -> formatRateLimitMessage(ctx, err.retryAfterMs)
+                                else -> err.serverMessage.ifBlank { ctx.getString(R.string.error_network_unreachable) }
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    error = ClientError(
+                                        title = ctx.getString(R.string.login_headline),
+                                        message = message,
+                                        nextStep = ctx.getString(R.string.action_retry),
+                                        supportCode = err.errorCode,
+                                    ),
+                                )
+                            }
                         }
                         else -> {
                             _uiState.update {
@@ -737,48 +878,51 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveDiscreteAnswer(questionId: String, payload: AnswerPayload) {
         val exam = _uiState.value.exam ?: return
+        val repo = repository ?: return
         if (_uiState.value.clock.examStatus != ExamStatus.ACTIVE) return
         shortAnswerDebounceJob?.cancel()
         viewModelScope.launch {
-            val saved = repository.saveAnswerLocally(
+            val saved = repo.saveAnswerLocally(
                 examId = exam.examId,
                 sessionId = exam.sessionId,
                 questionId = questionId,
                 payload = payload,
             )
-            saved.onFailure { if (it is CryptoUnavailableException) showCryptoUnavailableError() }
+            saved.onFailure { handleAnswerSaveFailure(it) }
             if (saved.isSuccess) triggerSyncWithBackoff()
         }
     }
 
     fun clearAnswer(questionId: String) {
         val exam = _uiState.value.exam ?: return
+        val repo = repository ?: return
         if (_uiState.value.clock.examStatus != ExamStatus.ACTIVE) return
         shortAnswerDebounceJob?.cancel()
         viewModelScope.launch {
-            val cleared = repository.clearAnswerLocally(
+            val cleared = repo.clearAnswerLocally(
                 examId = exam.examId,
                 sessionId = exam.sessionId,
                 questionId = questionId,
             )
-            cleared.onFailure { if (it is CryptoUnavailableException) showCryptoUnavailableError() }
+            cleared.onFailure { handleAnswerSaveFailure(it) }
             if (cleared.isSuccess) triggerSyncWithBackoff()
         }
     }
 
     fun updateShortAnswer(questionId: String, text: String) {
         val exam = _uiState.value.exam ?: return
+        val repo = repository ?: return
         if (_uiState.value.clock.examStatus != ExamStatus.ACTIVE) return
         val payload = if (text.isBlank()) AnswerPayload(isCleared = true) else AnswerPayload(textAnswer = text)
         shortAnswerDebounceJob?.cancel()
         shortAnswerDebounceJob = viewModelScope.launch {
-            val saved = repository.saveAnswerLocally(
+            val saved = repo.saveAnswerLocally(
                 examId = exam.examId,
                 sessionId = exam.sessionId,
                 questionId = questionId,
                 payload = payload,
             )
-            saved.onFailure { if (it is CryptoUnavailableException) showCryptoUnavailableError() }
+            saved.onFailure { handleAnswerSaveFailure(it) }
             if (saved.isSuccess) {
                 delay(450L)
                 triggerSyncWithBackoff()
@@ -791,17 +935,46 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun triggerSyncWithBackoff() {
+        val repo = repository ?: return
         retrySyncJob?.cancel()
         retrySyncJob = viewModelScope.launch {
             var attempt = 0
             while (isActive && _uiState.value.currentRoute == ExamRoute.EXAM) {
-                val ok = repository.flushQueue()
-                if (ok || repository.sessionExpired.value) break
+                val ok = repo.flushQueue()
+                if (ok || repo.sessionExpired.value || repo.sessionForbidden.value) break
                 attempt += 1
-                val waitMs = repository.computeBackoffMs(attempt)
+                val serverRetryMs = repo.consumeServerRetryAfterMs()
+                val waitMs = serverRetryMs?.coerceAtLeast(1000L) ?: repo.computeBackoffMs(attempt)
                 delay(waitMs)
             }
         }
+    }
+
+    private fun handleAnswerSaveFailure(err: Throwable) {
+        when (err) {
+            is CryptoUnavailableException -> showCryptoUnavailableError()
+            is ApiHttpException -> {
+                val ctx = getApplication<Application>()
+                _uiState.update {
+                    it.copy(
+                        error = ClientError(
+                            title = ctx.getString(R.string.sync_queue_details_title),
+                            message = ctx.getString(R.string.error_payload_too_large),
+                            nextStep = ctx.getString(R.string.action_close),
+                            supportCode = err.errorCode,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun formatRateLimitMessage(ctx: Application, retryAfterMs: Long?): String {
+        if (retryAfterMs != null && retryAfterMs > 0L) {
+            val seconds = ((retryAfterMs + 999L) / 1000L).coerceAtLeast(1L)
+            return ctx.getString(R.string.error_rate_limited_seconds, seconds)
+        }
+        return ctx.getString(R.string.error_rate_limited)
     }
 
     fun openReviewDialog() {
@@ -821,9 +994,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun submitExam(serverFinalized: Boolean = false) {
+        val repo = repository ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(showReviewDialog = false) }
-            when (val result = repository.submitExam(serverFinalized = serverFinalized)) {
+            when (val result = repo.submitExam(serverFinalized = serverFinalized)) {
                 is SubmissionResult.Confirmed -> {
                     // Handled reactively by confirmedReceipt collector
                 }
@@ -858,6 +1032,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                         handleSessionExpiredFromServer()
                         return@launch
                     }
+                    if (result.supportCode == "ERR-AUTH-FORBIDDEN") {
+                        handleSessionForbiddenFromServer()
+                        return@launch
+                    }
                     val ctx = getApplication<Application>()
                     _uiState.update {
                         it.copy(
@@ -882,7 +1060,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun finishAndReturnHome() {
         viewModelScope.launch {
-            repository.clearAfterDismissingReceipt()
+            repository?.clearAfterDismissingReceipt()
             _uiState.update { prev ->
                 ExamUiState(
                     useSimulator = prev.useSimulator,
@@ -900,8 +1078,9 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+            backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
             viewModelScope.launch {
-                repository.reportObservableEvent(
+                repository?.reportObservableEvent(
                     ObservableEventType.APP_BACKGROUNDED,
                     detail = "Activity moved to background",
                 )
@@ -912,10 +1091,14 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         refreshDeviceHealth()
         if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+            val bgStart = backgroundedAtElapsedMs
+            backgroundedAtElapsedMs = null
+            val durationMs = bgStart?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
             viewModelScope.launch {
-                repository.reportObservableEvent(
+                repository?.reportObservableEvent(
                     ObservableEventType.APP_FOREGROUNDED,
                     detail = "Activity returned to foreground",
+                    durationMs = durationMs,
                 )
                 handleHeartbeatResult()
             }
@@ -948,7 +1131,8 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun handleHeartbeatResult() {
-        val result = repository.sendHeartbeat()
+        val repo = repository ?: return
+        val result = repo.sendHeartbeat()
         result.onSuccess { snapshot ->
             _uiState.update { it.copy(clock = snapshot) }
             if (snapshot.examStatus == ExamStatus.ENDED &&
@@ -965,7 +1149,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         stopExamLoops()
         viewModelScope.launch {
-            repository.clearExpiredSessionTokenOnly()
+            repository?.clearExpiredSessionTokenOnly()
             _uiState.update { prev ->
                 prev.copy(
                     currentRoute = ExamRoute.LOGIN,
@@ -983,7 +1167,30 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun handleSessionForbiddenFromServer() {
+        val ctx = getApplication<Application>()
+        stopExamLoops()
+        viewModelScope.launch {
+            repository?.clearExpiredSessionTokenOnly()
+            _uiState.update { prev ->
+                prev.copy(
+                    currentRoute = ExamRoute.LOGIN,
+                    pendingLoginMatch = null,
+                    pinInput = "",
+                    isAutoFinalizingEndedExam = false,
+                    error = ClientError(
+                        title = ctx.getString(R.string.login_headline),
+                        message = ctx.getString(R.string.login_session_forbidden),
+                        nextStep = ctx.getString(R.string.login_submit_button),
+                        supportCode = "ERR-AUTH-FORBIDDEN",
+                    ),
+                )
+            }
+        }
+    }
+
     private fun prefetchExamAssets(exam: ExamPackage) {
+        val repo = repository ?: return
         val assetIds = (exam.questions.flatMap { it.assetIds } +
             exam.questions.flatMap { q -> q.options.mapNotNull { it.assetId } }).distinct()
         if (assetIds.isEmpty()) return
@@ -991,7 +1198,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             for (assetId in assetIds) {
                 if (_uiState.value.loadedAssets.containsKey(assetId)) continue
-                repository.fetchAssetBytes(assetId).onSuccess { bytes ->
+                repo.fetchAssetBytes(assetId).onSuccess { bytes ->
                     _uiState.update { prev ->
                         prev.copy(loadedAssets = prev.loadedAssets + (assetId to bytes))
                     }
@@ -1001,11 +1208,12 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun startExamLoops() {
+        val repo = repository ?: return
         countdownTickerJob?.cancel()
         countdownTickerJob = viewModelScope.launch {
             while (isActive && _uiState.value.currentRoute == ExamRoute.EXAM) {
                 _uiState.update {
-                    it.copy(clock = repository.serverClock.currentSnapshot())
+                    it.copy(clock = repo.serverClock.currentSnapshot())
                 }
                 delay(1000L)
             }
@@ -1027,10 +1235,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
         liveEventsJob?.cancel()
         liveEventsJob = viewModelScope.launch {
-            repository.observeLiveEvents().collect { liveEvent ->
+            repo.observeLiveEvents().collect { liveEvent ->
                 when (liveEvent) {
                     is LiveServerEvent.ExamStatusChanged -> {
-                        val snapshot = repository.applyLiveTimingUpdate(
+                        val snapshot = repo.applyLiveTimingUpdate(
                             serverTimeMs = liveEvent.serverTimeMs,
                             deadlineEpochMs = liveEvent.studentDeadlineMs,
                             examStatus = liveEvent.status,
@@ -1043,13 +1251,13 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                             _uiState.update { it.copy(isAutoFinalizingEndedExam = true) }
                             submitExam(serverFinalized = true)
                         } else if (liveEvent.status == ExamStatus.ACTIVE) {
-                            repository.resyncAfterReconnect()
+                            repo.resyncAfterReconnect()
                         }
                     }
 
                     is LiveServerEvent.TimeSync -> {
-                        val currentClock = repository.serverClock.currentSnapshot()
-                        val snapshot = repository.applyLiveTimingUpdate(
+                        val currentClock = repo.serverClock.currentSnapshot()
+                        val snapshot = repo.applyLiveTimingUpdate(
                             serverTimeMs = liveEvent.serverTimeMs,
                             deadlineEpochMs = currentClock.deadlineEpochMs,
                             examStatus = currentClock.examStatus,
@@ -1058,12 +1266,23 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     is LiveServerEvent.SessionRevoked -> {
-                        if (liveEvent.reason == SessionRevokeReason.EXAM_ENDED) {
-                            _uiState.update { it.copy(isAutoFinalizingEndedExam = true) }
-                            submitExam(serverFinalized = true)
-                        } else {
-                            handleSessionExpiredFromServer()
+                        when (liveEvent.reason) {
+                            SessionRevokeReason.EXAM_ENDED -> {
+                                _uiState.update { it.copy(isAutoFinalizingEndedExam = true) }
+                                submitExam(serverFinalized = true)
+                            }
+                            SessionRevokeReason.FORBIDDEN -> {
+                                handleSessionForbiddenFromServer()
+                            }
+                            else -> {
+                                handleSessionExpiredFromServer()
+                            }
                         }
+                    }
+
+                    LiveServerEvent.Reconnected -> {
+                        repo.resyncAfterReconnect()
+                        repo.flushLifecycleEvents()
                     }
                 }
             }

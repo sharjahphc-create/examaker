@@ -36,6 +36,15 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Check OpenAPI contract parity with server
+        run: |
+          SERVER_SPEC_URL="https://raw.githubusercontent.com/sharjahphc-create/Examaker-Server/main/api/openapi.yaml"
+          if curl -fsSL "$SERVER_SPEC_URL" -o /tmp/server-openapi.yaml; then
+            diff -u api/openapi.yaml /tmp/server-openapi.yaml
+          else
+            echo "::warning::Could not fetch server api/openapi.yaml (network error or private repository); skipping contract drift check."
+          fi
+
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest
 

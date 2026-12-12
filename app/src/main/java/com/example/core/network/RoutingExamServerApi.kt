@@ -1,6 +1,7 @@
 package com.example.core.network
 
 import com.example.core.model.AnswerAck
+import com.example.core.model.AnswerBatchResult
 import com.example.core.model.AnswerEvent
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
@@ -87,7 +88,7 @@ class RoutingExamServerApi(
     override suspend fun submitAnswerBatch(
         sessionToken: String,
         events: List<AnswerEvent>,
-    ): Result<List<AnswerAck>> = currentApi().submitAnswerBatch(sessionToken, events)
+    ): Result<AnswerBatchResult> = currentApi().submitAnswerBatch(sessionToken, events)
 
     override suspend fun resyncState(sessionToken: String, lastKnownSeq: Long): Result<ResyncResponse> =
         currentApi().resyncState(sessionToken, lastKnownSeq)
@@ -104,6 +105,11 @@ class RoutingExamServerApi(
         sessionToken: String,
         event: ObservableEvent,
     ): Result<Unit> = currentApi().reportObservableEvent(sessionToken, event)
+
+    override suspend fun reportObservableEventBatch(
+        sessionToken: String,
+        events: List<ObservableEvent>,
+    ): Result<Unit> = currentApi().reportObservableEventBatch(sessionToken, events)
 
     override suspend fun fetchAssetBytes(sessionToken: String, assetId: String): Result<ByteArray> =
         currentApi().fetchAssetBytes(sessionToken, assetId)

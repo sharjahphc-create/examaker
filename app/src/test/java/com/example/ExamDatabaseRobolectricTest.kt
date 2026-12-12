@@ -7,6 +7,7 @@ import com.example.core.data.ExamDao
 import com.example.core.data.ExamDatabase
 import com.example.core.data.LocalAnswerEntity
 import com.example.core.data.QueuedEventEntity
+import com.example.core.data.QueuedLifecycleEventEntity
 import com.example.core.data.SavedReceiptEntity
 import com.example.core.data.SessionStateEntity
 import kotlinx.coroutines.flow.first
@@ -91,9 +92,15 @@ class ExamDatabaseRobolectricTest {
             SavedReceiptEntity("rcpt-expired", "exam_bio_101", "ENC:receipt2", savedAtMs = 1000L, expiresAtMs = 4000L)
         )
 
+        dao.insertLifecycleEvent(
+            QueuedLifecycleEventEntity("lc-1", "APP_BACKGROUNDED", 3000L, durationMs = null, sent = false)
+        )
+        assertEquals(1, dao.getUnsentLifecycleEvents().size)
+
         dao.wipeExamDataAfterSubmission()
         assertTrue(dao.getAnswersSnapshot().isEmpty())
         assertTrue(dao.getUnacknowledgedEvents().isEmpty())
+        assertTrue(dao.getUnsentLifecycleEvents().isEmpty())
         assertNull(dao.getSession())
 
         dao.pruneExpiredReceipts(nowMs = 5000L)
