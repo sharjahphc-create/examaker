@@ -6,17 +6,26 @@
 ---
 
 ## 1. Build & CI Status
-- **Student client (Part A) APK (`minSdk 24`, `targetSdk 36`):** Debug APK builds cleanly (`./gradlew :app:assembleDebug` and `compile_applet` — **PASSED**).
-- **Local JVM + Robolectric Unit & UI Tests:** `./gradlew :app:testDebugUnitTest` (**PASSED** across all test suites, 0 failures, 0 errors, 0 skipped), covering Room v5 migration, `MigrationTestHelper`, `Tier1FeaturesTest` (Review screen counts, TalkBack semantics, question flagging persistence, idempotent help requests with 429 cooldown & offline queueing, teacher message pagination/deduplication/plain-text security), and Ed25519 cryptography.
-- **GitHub Actions CI (`.github/workflows/build.yml`):** Workflow prepared, awaiting a green GitHub run.
+- **Student client (Part A) APK (`minSdk 24`, `targetSdk 36`):** Debug APK builds cleanly (`compile_applet` — **PASSED**).
+- **Room Schema Export (`5.json`):** Successfully generated `app/schemas/com.example.core.data.ExamDatabase/5.json` directly from the real Room entities via `./gradlew :app:compileDebugKotlin --rerun-tasks` (identityHash `94991016bdd322a4cd7adc41150050a6`). Confirmed neither `/.gitignore` nor `/app/.gitignore` excludes `app/schemas`.
+- **Local JVM + Robolectric Unit & UI Tests:** `./gradlew :app:testDebugUnitTest` (**PASSED** across all 62 tests, 0 failures, 0 errors, 0 skipped), including `ExamDatabaseMigrationTest` (`1->2`, `2->3`, `3->4`, `4->5`, `1->5`, and fail-closed unknown version).
+- **GitHub Actions CI (`.github/workflows/build.yml`):** workflow updated, awaiting a green GitHub run.
 - **Live Server & Device Tests:** Tested via local `FakeExamServer` test harness; pending physical-device verification.
 
 ---
 
 ## 2. Completed (Implemented & Tested)
 
+### Room Schema Export & CI Hardening (Latest Update)
+- **Generated `app/schemas/com.example.core.data.ExamDatabase/5.json`:** Deleted any prior copy and regenerated `5.json` via Room/KSP (`./gradlew :app:compileDebugKotlin --rerun-tasks`) from the actual entity classes so `MigrationTestHelper` validates `MIGRATION_4_5` against the real v5 schema.
+- **Verified `.gitignore`:** Confirmed neither root `.gitignore` nor `app/.gitignore` ignores `app/schemas`.
+- **Updated `.github/workflows/build.yml`:** Replaced the single `"Run unit and Robolectric tests"` step with four ordered steps while keeping all other steps unchanged:
+  1. `Generate Room schema files` (`./gradlew :app:compileDebugKotlin`)
+  2. `Run unit and Robolectric tests` (`./gradlew :app:testDebugUnitTest`)
+  3. `Upload Room schemas` (`actions/upload-artifact@v4`, `if: always()`, artifact `room-schemas`, path `app/schemas/`)
+  4. `Verify Room schemas are committed` (fails with instructions to download `room-schemas` and commit `app/schemas/` if `git status --porcelain app/schemas` is non-empty)
+
 ### Task 1 — OpenAPI `0.3.0-draft` Alignment & Tier 1 Features
-- **Contract Sync (`0.3.0-draft`):** Copied `/public/assets/aistudio/openapi_56a7babd.yaml` -> `api/openapi.yaml` verbatim and verified byte-for-byte parity (`diff -u` returned 0).
 - **Review Before Submit & Question Flagging:**
   - Dedicated `"Review answers"` screen (`ReviewAnswersScreen`) listing every question with status `Answered`, `Not answered`, or `"Not counted"` (terminally rejected by server, never `"Saved"`). Tapping any row jumps directly to that question on `ExamScreen`.
   - `"Flag for review"` local toggle per question persisted across process death in Room and wiped upon confirmed submission.
@@ -32,25 +41,30 @@
   - **Plain-text security:** Renders message text strictly as plain text (no Linkify or HTML parsing). Wiped on submission or session end.
 - **Room Migration (`v4 -> v5`):**
   - Added `QuestionFlagEntity`, `HelpRequestEntity`, `TeacherMessageEntity`, and `lastShownMessageSeq` on `active_session`.
-  - Wrote explicit non-destructive `MIGRATION_4_5`, committed `5.json` schema, and added `MigrationTestHelper` tests.
+  - Wrote explicit non-destructive `MIGRATION_4_5`, generated `5.json` schema via Room/KSP, and added `MigrationTestHelper` tests.
 
 ---
 
 ## 3. Tested vs. Not Tested
 
 ### Tested (Executed & Verified Locally)
-- **Build & Compilation:** `./gradlew :app:assembleDebug` and `compile_applet` — **PASSED**.
-- **Unit & Robolectric Test Run (`./gradlew :app:testDebugUnitTest`):** **PASSED** (all test suites, including `Tier1FeaturesTest` and `ExamDatabaseMigrationTest`).
+- **Room Schema Export:** `./gradlew :app:compileDebugKotlin --rerun-tasks` — **PASSED** (generated `app/schemas/com.example.core.data.ExamDatabase/5.json`).
+- **Unit & Robolectric Test Run:** `./gradlew :app:testDebugUnitTest` — **PASSED** (62/62 tests, 0 failures, 0 skipped, including `ExamDatabaseMigrationTest` 4->5 migration).
+- **Build & Compilation:** `compile_applet` — **PASSED**.
 
 ### Implemented Only — NOT Yet CI / Live-Server Tested
-- GitHub Actions CI green run (awaiting a green GitHub run).
+- GitHub Actions CI green run (workflow updated, awaiting a green GitHub run).
 - End-to-end HTTPS REST + WSS against a live Windows/Android exam host.
 
 ---
 
-## 4. Files Changed in Tier 1 Milestone
-- `api/openapi.yaml` (synced to `0.3.0-draft`)
-- `app/schemas/com.example.core.data.ExamDatabase/5.json`
+## 4. Files Changed
+### Latest Update (Room Schema 5.json & CI Workflow)
+- `app/schemas/com.example.core.data.ExamDatabase/5.json` (regenerated by Room/KSP via `./gradlew :app:compileDebugKotlin --rerun-tasks`)
+- `.github/workflows/build.yml` (added `Generate Room schema files`, `Upload Room schemas`, and `Verify Room schemas are committed` around `Run unit and Robolectric tests`)
+- `STATUS.md`
+
+### Prior Tier 1 Milestone Files
 - `app/src/main/java/com/example/core/data/{ExamEntities,ExamDao,ExamDatabase,ExamRepository}.kt`
 - `app/src/main/java/com/example/core/model/ExamModels.kt`
 - `app/src/main/java/com/example/core/network/{ExamServerApi,HttpExamServerApi,RoutingExamServerApi,FakeExamServer,OpenApiDtos}.kt`
@@ -59,4 +73,4 @@
 - `app/src/main/java/com/example/ui/screens/{ExamScreen,ReviewAnswersScreen}.kt`
 - `app/src/main/res/values/strings.xml`
 - `app/src/test/java/com/example/{ExamDatabaseMigrationTest,Tier1FeaturesTest,FakeExamDao}.kt`
-- `STATUS.md`, `QUESTIONS.md`
+- `QUESTIONS.md`

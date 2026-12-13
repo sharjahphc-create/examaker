@@ -45,8 +45,28 @@ jobs:
             echo "::warning::Could not fetch server api/openapi.yaml (network error or private repository); skipping contract drift check."
           fi
 
+      - name: Generate Room schema files
+        run: ./gradlew :app:compileDebugKotlin
+
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest
+
+      - name: Upload Room schemas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: room-schemas
+          path: app/schemas/
+          if-no-files-found: warn
+
+      - name: Verify Room schemas are committed
+        run: |
+          if [ -n "$(git status --porcelain app/schemas)" ]; then
+            echo "::error::Room schema files in app/schemas/ are missing or out of date."
+            git status --porcelain app/schemas
+            echo "Download the 'room-schemas' workflow artifact and commit app/schemas/ to the repository."
+            exit 1
+          fi
 
       - name: Upload unit test report on failure
         if: failure()
