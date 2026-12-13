@@ -24,8 +24,11 @@ sealed interface DatabaseOpenResult {
         SessionStateEntity::class,
         SavedReceiptEntity::class,
         QueuedLifecycleEventEntity::class,
+        QuestionFlagEntity::class,
+        HelpRequestEntity::class,
+        TeacherMessageEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
 )
 abstract class ExamDatabase : RoomDatabase() {
@@ -89,10 +92,58 @@ abstract class ExamDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 -> v5: Added Tier 1 tables (`flagged_questions`, `help_requests`, `teacher_messages`)
+         * and per-session `lastShownMessageSeq` on `active_session`.
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `active_session` ADD COLUMN `lastShownMessageSeq` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `flagged_questions` (
+                        `questionId` TEXT NOT NULL,
+                        `flagged` INTEGER NOT NULL,
+                        PRIMARY KEY(`questionId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `help_requests` (
+                        `id` INTEGER NOT NULL,
+                        `requestId` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `resolvedAtMs` INTEGER,
+                        `cooldownUntilMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `teacher_messages` (
+                        `messageSeq` INTEGER NOT NULL,
+                        `text` TEXT NOT NULL,
+                        `severity` TEXT NOT NULL,
+                        `sentAtMs` INTEGER NOT NULL,
+                        `bannerDismissed` INTEGER NOT NULL,
+                        PRIMARY KEY(`messageSeq`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
+            MIGRATION_4_5,
         )
 
         @Volatile

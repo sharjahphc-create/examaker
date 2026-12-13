@@ -19,6 +19,10 @@ import com.example.core.model.ClientError
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestRecord
+import com.example.core.model.HelpRequestStatus
+import com.example.core.model.HelpRequestSubmitResult
 import com.example.core.model.LiveServerEvent
 import com.example.core.model.LocalAnswerState
 import com.example.core.model.ObservableEventType
@@ -31,6 +35,8 @@ import com.example.core.model.SessionRevokeReason
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionResult
+import com.example.core.model.TeacherMessage
+import com.example.core.model.TeacherMessageSeverity
 import com.example.core.network.FakeExamServer
 import com.example.core.network.FakeServerConfig
 import com.example.core.network.HttpExamServerApi
@@ -59,6 +65,7 @@ enum class ExamRoute {
     LOGIN,
     CONFIRM_IDENTITY,
     EXAM,
+    REVIEW_ANSWERS,
     RECEIPT,
 }
 
@@ -94,15 +101,24 @@ data class ExamUiState(
     val exam: ExamPackage? = null,
     val currentQuestionIndex: Int = 0,
     val answers: Map<String, LocalAnswerState> = emptyMap(),
+    val flaggedQuestionIds: Set<String> = emptySet(),
     val loadedAssets: Map<String, ByteArray> = emptyMap(),
     val clock: ExamClockSnapshot = ExamClockSnapshot(),
     val syncStatus: SyncStatusSnapshot = SyncStatusSnapshot(),
-    val showReviewDialog: Boolean = false,
+    val showSubmitConfirmDialog: Boolean = false,
     val showSyncDetailsDialog: Boolean = false,
     val showSubmissionPendingDialog: Boolean = false,
     val submissionPendingMessage: String? = null,
     val submissionPendingSupportCode: String? = null,
     val isAutoFinalizingEndedExam: Boolean = false,
+
+    // Tier 1 Help & Teacher Messages
+    val helpRequest: HelpRequestRecord? = null,
+    val isSubmittingHelpRequest: Boolean = false,
+    val helpCooldownNotice: String? = null,
+    val showHelpDialog: Boolean = false,
+    val teacherMessages: List<TeacherMessage> = emptyList(),
+    val showMessagesDialog: Boolean = false,
 
     // Security & Device care
     val isWindowFlagSecureActive: Boolean = false,
@@ -118,7 +134,11 @@ data class ExamUiState(
         get() = currentRoute == ExamRoute.LOGIN ||
             currentRoute == ExamRoute.CONFIRM_IDENTITY ||
             currentRoute == ExamRoute.EXAM ||
+            currentRoute == ExamRoute.REVIEW_ANSWERS ||
             currentRoute == ExamRoute.RECEIPT
+
+    val isExamInForegroundRoute: Boolean
+        get() = currentRoute == ExamRoute.EXAM || currentRoute == ExamRoute.REVIEW_ANSWERS
 }
 
 class ExamViewModel(application: Application) : AndroidViewModel(application) {
@@ -232,6 +252,21 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             launch {
+                repo.flaggedQuestionIdsFlow.collect { flaggedIds ->
+                    _uiState.update { it.copy(flaggedQuestionIds = flaggedIds) }
+                }
+            }
+            launch {
+                repo.helpRequestFlow.collect { helpReq ->
+                    _uiState.update { it.copy(helpRequest = helpReq) }
+                }
+            }
+            launch {
+                repo.teacherMessagesFlow.collect { messages ->
+                    _uiState.update { it.copy(teacherMessages = messages) }
+                }
+            }
+            launch {
                 repo.savedReceiptsFlow.collect { list ->
                     _uiState.update { it.copy(savedReceipts = list) }
                 }
@@ -264,7 +299,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                                 currentRoute = ExamRoute.RECEIPT,
                                 receipt = receipt,
                                 loadedAssets = emptyMap(),
-                                showReviewDialog = false,
+                                showSubmitConfirmDialog = false,
+                                showHelpDialog = false,
+                                showMessagesDialog = false,
+                                helpCooldownNotice = null,
                                 showSubmissionPendingDialog = false,
                                 isAutoFinalizingEndedExam = false,
                             )
@@ -334,7 +372,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshDeviceHealth() {
         val status = deviceCareMonitor.inspect()
         _uiState.update { it.copy(deviceHealth = status) }
-        if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+        if (_uiState.value.isExamInForegroundRoute) {
             if (status.isLowBattery && !reportedLowBattery) {
                 reportedLowBattery = true
                 viewModelScope.launch {
@@ -941,7 +979,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         retrySyncJob?.cancel()
         retrySyncJob = viewModelScope.launch {
             var attempt = 0
-            while (isActive && _uiState.value.currentRoute == ExamRoute.EXAM) {
+            while (isActive && _uiState.value.isExamInForegroundRoute) {
                 val ok = repo.flushQueue()
                 if (ok || repo.sessionExpired.value || repo.sessionForbidden.value) break
                 attempt += 1
@@ -979,12 +1017,127 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         return ctx.getString(R.string.error_rate_limited)
     }
 
-    fun openReviewDialog() {
-        _uiState.update { it.copy(showReviewDialog = true) }
+    fun toggleQuestionFlag(questionId: String) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.toggleQuestionFlag(questionId)
+        }
     }
 
-    fun dismissReviewDialog() {
-        _uiState.update { it.copy(showReviewDialog = false) }
+    fun openReviewScreen() {
+        if (_uiState.value.clock.examStatus == ExamStatus.NOT_STARTED) return
+        _uiState.update {
+            it.copy(
+                currentRoute = ExamRoute.REVIEW_ANSWERS,
+                showSubmitConfirmDialog = false,
+            )
+        }
+    }
+
+    fun closeReviewScreen() {
+        _uiState.update {
+            it.copy(
+                currentRoute = ExamRoute.EXAM,
+                showSubmitConfirmDialog = false,
+            )
+        }
+    }
+
+    fun openQuestionFromReview(index: Int) {
+        val exam = _uiState.value.exam ?: return
+        if (index in exam.questions.indices) {
+            _uiState.update {
+                it.copy(
+                    currentQuestionIndex = index,
+                    currentRoute = ExamRoute.EXAM,
+                    showSubmitConfirmDialog = false,
+                )
+            }
+        }
+    }
+
+    fun openSubmitConfirmDialog() {
+        _uiState.update { it.copy(showSubmitConfirmDialog = true) }
+    }
+
+    fun dismissSubmitConfirmDialog() {
+        _uiState.update { it.copy(showSubmitConfirmDialog = false) }
+    }
+
+    fun openHelpDialog() {
+        val state = _uiState.value
+        if (state.isSubmittingHelpRequest || state.helpRequest?.status == HelpRequestStatus.OPEN) return
+        _uiState.update { it.copy(showHelpDialog = true) }
+    }
+
+    fun dismissHelpDialog() {
+        _uiState.update { it.copy(showHelpDialog = false) }
+    }
+
+    fun submitHelpRequest(kind: HelpRequestKind) {
+        val repo = repository ?: return
+        val ctx = getApplication<Application>()
+        val state = _uiState.value
+        if (state.isSubmittingHelpRequest || state.helpRequest?.status == HelpRequestStatus.OPEN) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSubmittingHelpRequest = true,
+                    showHelpDialog = false,
+                    helpCooldownNotice = null,
+                )
+            }
+            try {
+                when (val result = repo.requestHelp(kind)) {
+                    is HelpRequestSubmitResult.ActiveOrResolved -> {
+                        _uiState.update { it.copy(helpCooldownNotice = null) }
+                    }
+                    HelpRequestSubmitResult.NetworkUnavailable -> {
+                        // Offline queued state (PENDING_SEND) is observed reactively via helpRequestFlow
+                    }
+                    is HelpRequestSubmitResult.RateLimited -> {
+                        val msg = if (result.retryAfterMs != null && result.retryAfterMs > 0L) {
+                            val sec = ((result.retryAfterMs + 999L) / 1000L).coerceAtLeast(1L)
+                            ctx.getString(R.string.help_cooldown_seconds, sec)
+                        } else {
+                            ctx.getString(R.string.help_cooldown_generic)
+                        }
+                        _uiState.update { it.copy(helpCooldownNotice = msg) }
+                    }
+                    is HelpRequestSubmitResult.Rejected -> {
+                        _uiState.update {
+                            it.copy(helpCooldownNotice = ctx.getString(R.string.help_rejected_notice))
+                        }
+                    }
+                    HelpRequestSubmitResult.Unauthorized,
+                    HelpRequestSubmitResult.Forbidden -> {
+                        // Handled reactively via repo.sessionExpired / repo.sessionForbidden
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isSubmittingHelpRequest = false) }
+            }
+        }
+    }
+
+    fun dismissHelpCooldownNotice() {
+        _uiState.update { it.copy(helpCooldownNotice = null) }
+    }
+
+    fun openMessagesDialog() {
+        _uiState.update { it.copy(showMessagesDialog = true) }
+    }
+
+    fun dismissMessagesDialog() {
+        _uiState.update { it.copy(showMessagesDialog = false) }
+    }
+
+    fun dismissTeacherMessageBanner(messageSeq: Long) {
+        val repo = repository ?: return
+        viewModelScope.launch {
+            repo.dismissMessageBanner(messageSeq)
+        }
     }
 
     fun openSyncDetailsDialog() {
@@ -1001,7 +1154,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    showReviewDialog = false,
+                    showSubmitConfirmDialog = false,
                     error = null,
                     submissionPendingMessage = null,
                     submissionPendingSupportCode = null,
@@ -1090,7 +1243,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppBackgrounded() {
-        if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+        if (_uiState.value.isExamInForegroundRoute) {
             backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
             viewModelScope.launch {
                 repository?.reportObservableEvent(
@@ -1103,7 +1256,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         refreshDeviceHealth()
-        if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+        if (_uiState.value.isExamInForegroundRoute) {
             val bgStart = backgroundedAtElapsedMs
             backgroundedAtElapsedMs = null
             val durationMs = bgStart?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
@@ -1127,7 +1280,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         fakeServer.updateConfig(transform)
         val newConfig = fakeServer.config.value
         updateWindowFlagSecureStatus(!newConfig.forceFlagSecureFailure)
-        if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+        if (_uiState.value.isExamInForegroundRoute) {
             viewModelScope.launch {
                 if (!newConfig.isOffline) {
                     handleHeartbeatResult()
@@ -1138,8 +1291,32 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun extendServerTime(minutes: Int) {
         fakeServer.extendTimeMinutes(minutes)
-        if (_uiState.value.currentRoute == ExamRoute.EXAM) {
+        if (_uiState.value.isExamInForegroundRoute) {
             viewModelScope.launch { handleHeartbeatResult() }
+        }
+    }
+
+    fun resolveSimulatorHelpRequest() {
+        viewModelScope.launch {
+            fakeServer.resolveHelpRequestForTest()
+            if (_uiState.value.isExamInForegroundRoute) {
+                handleHeartbeatResult()
+            }
+        }
+    }
+
+    fun sendSimulatorTeacherMessage(severity: TeacherMessageSeverity) {
+        val ctx = getApplication<Application>()
+        val text = if (severity == TeacherMessageSeverity.WARNING) {
+            ctx.getString(R.string.sim_sample_warning_text)
+        } else {
+            ctx.getString(R.string.sim_sample_info_text)
+        }
+        viewModelScope.launch {
+            fakeServer.sendTeacherMessageForTest(text = text, severity = severity)
+            if (_uiState.value.isExamInForegroundRoute) {
+                handleHeartbeatResult()
+            }
         }
     }
 
@@ -1149,7 +1326,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         result.onSuccess { snapshot ->
             _uiState.update { it.copy(clock = snapshot) }
             if (snapshot.examStatus == ExamStatus.ENDED &&
-                _uiState.value.currentRoute == ExamRoute.EXAM &&
+                _uiState.value.isExamInForegroundRoute &&
                 !_uiState.value.isAutoFinalizingEndedExam
             ) {
                 _uiState.update { it.copy(isAutoFinalizingEndedExam = true) }
@@ -1224,7 +1401,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         val repo = repository ?: return
         countdownTickerJob?.cancel()
         countdownTickerJob = viewModelScope.launch {
-            while (isActive && _uiState.value.currentRoute == ExamRoute.EXAM) {
+            while (isActive && _uiState.value.isExamInForegroundRoute) {
                 _uiState.update {
                     it.copy(clock = repo.serverClock.currentSnapshot())
                 }
@@ -1234,7 +1411,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
         heartbeatJob?.cancel()
         heartbeatJob = viewModelScope.launch {
-            while (isActive && _uiState.value.currentRoute == ExamRoute.EXAM) {
+            while (isActive && _uiState.value.isExamInForegroundRoute) {
                 val intervalMs = if (_uiState.value.useSimulator && serverConfig.value.useDemoFastHeartbeat) {
                     5_000L
                 } else {
@@ -1258,7 +1435,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         _uiState.update { it.copy(clock = snapshot) }
                         if (liveEvent.status == ExamStatus.ENDED &&
-                            _uiState.value.currentRoute == ExamRoute.EXAM &&
+                            _uiState.value.isExamInForegroundRoute &&
                             !_uiState.value.isAutoFinalizingEndedExam
                         ) {
                             _uiState.update { it.copy(isAutoFinalizingEndedExam = true) }
@@ -1291,6 +1468,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                                 handleSessionExpiredFromServer()
                             }
                         }
+                    }
+
+                    is LiveServerEvent.TeacherMessageReceived -> {
+                        repo.onLiveTeacherMessage(liveEvent.message)
                     }
 
                     LiveServerEvent.Reconnected -> {

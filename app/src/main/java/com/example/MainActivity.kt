@@ -21,6 +21,7 @@ import com.example.ui.screens.ExamScreen
 import com.example.ui.screens.JoinScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.ReceiptScreen
+import com.example.ui.screens.ReviewAnswersScreen
 import com.example.ui.theme.ExamMakerTheme
 
 class MainActivity : ComponentActivity() {
@@ -50,6 +51,8 @@ class MainActivity : ComponentActivity() {
                         config = simConfig,
                         onUpdate = viewModel::updateSimulatorConfig,
                         onExtendTime = viewModel::extendServerTime,
+                        onResolveHelp = viewModel::resolveSimulatorHelpRequest,
+                        onSendTeacherMessage = viewModel::sendSimulatorTeacherMessage,
                         onDismiss = { showSimulatorDialog = false },
                         secureWindow = uiState.requiresScreenProtection,
                     )
@@ -116,9 +119,16 @@ class MainActivity : ComponentActivity() {
                             onDiscreteAnswer = viewModel::saveDiscreteAnswer,
                             onShortAnswerChanged = viewModel::updateShortAnswer,
                             onClearAnswer = viewModel::clearAnswer,
-                            onOpenReview = viewModel::openReviewDialog,
-                            onDismissReview = viewModel::dismissReviewDialog,
+                            onToggleFlag = viewModel::toggleQuestionFlag,
+                            onOpenReview = viewModel::openReviewScreen,
                             onSubmitExam = { viewModel.submitExam(false) },
+                            onOpenHelpDialog = viewModel::openHelpDialog,
+                            onDismissHelpDialog = viewModel::dismissHelpDialog,
+                            onSubmitHelpRequest = viewModel::submitHelpRequest,
+                            onDismissHelpCooldownNotice = viewModel::dismissHelpCooldownNotice,
+                            onOpenMessagesDialog = viewModel::openMessagesDialog,
+                            onDismissMessagesDialog = viewModel::dismissMessagesDialog,
+                            onDismissMessageBanner = viewModel::dismissTeacherMessageBanner,
                             onOpenSyncDetails = viewModel::openSyncDetailsDialog,
                             onDismissSyncDetails = viewModel::dismissSyncDetailsDialog,
                             onRetrySync = viewModel::triggerManualSync,
@@ -126,6 +136,18 @@ class MainActivity : ComponentActivity() {
                             onAcknowledgeNotice = viewModel::acknowledgeNotice,
                             onDismissNotice = viewModel::dismissNoticeDialog,
                             onDismissError = viewModel::dismissError,
+                        )
+                    }
+
+                    ExamRoute.REVIEW_ANSWERS -> {
+                        ReviewAnswersScreen(
+                            state = uiState,
+                            onBackToExam = viewModel::closeReviewScreen,
+                            onJumpToQuestion = viewModel::openQuestionFromReview,
+                            onRequestSubmitConfirm = viewModel::openSubmitConfirmDialog,
+                            onDismissSubmitConfirm = viewModel::dismissSubmitConfirmDialog,
+                            onConfirmSubmitExam = { viewModel.submitExam(false) },
+                            onDismissPendingDialog = viewModel::dismissSubmissionPendingDialog,
                         )
                     }
 

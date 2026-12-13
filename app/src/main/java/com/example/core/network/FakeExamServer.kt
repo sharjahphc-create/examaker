@@ -10,7 +10,12 @@ import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
 import com.example.core.model.HeartbeatResponse
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestRecord
+import com.example.core.model.HelpRequestStatus
+import com.example.core.model.HelpRequestSubmitResult
 import com.example.core.model.JsonSerialization
+import com.example.core.model.MessagesPage
 import com.example.core.model.ObservableEvent
 import com.example.core.model.Question
 import com.example.core.model.QuestionOption
@@ -18,11 +23,14 @@ import com.example.core.model.QuestionType
 import com.example.core.model.ReceiptVerificationStatus
 import com.example.core.model.ResyncResponse
 import com.example.core.model.ServerConnectionResult
+import com.example.core.model.SessionExpiredException
 import com.example.core.model.SessionForbiddenException
 import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
+import com.example.core.model.TeacherMessage
+import com.example.core.model.TeacherMessageSeverity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,6 +58,10 @@ data class FakeServerConfig(
     val lateRejectedQuestionIds: Set<String> = emptySet(),
     val simulateLateRejectAll: Boolean = false,
     val simulateForbiddenToken: Boolean = false,
+    val helpRateLimitCooldownMs: Long = 30_000L,
+    val simulateHelpRateLimited: Boolean = false,
+    val simulateMessagesError: Boolean = false,
+    val messagesPageSize: Int = 50,
 )
 
 private data class FakeRosterRecord(
@@ -111,6 +123,12 @@ class FakeExamServer(
     private val receiptsByIdempotencyKey = mutableMapOf<String, SubmissionReceipt>()
     private val notMeAlerts = mutableListOf<String>()
     private val observableEvents = mutableListOf<ObservableEvent>()
+    private val helpRequestsById = linkedMapOf<String, HelpRequestRecord>()
+    private var currentOpenHelpRequest: HelpRequestRecord? = null
+    private var latestHelpRequest: HelpRequestRecord? = null
+    private var lastNewHelpRequestCreatedAtMs: Long? = null
+    private val teacherMessages = mutableListOf<TeacherMessage>()
+    private var nextMessageSeq: Long = 1L
     @Volatile
     private var lastAcceptedSequence: Long = 0L
     @Volatile
@@ -118,6 +136,9 @@ class FakeExamServer(
         private set
     @Volatile
     var submitExamCallCount: Int = 0
+        private set
+    @Volatile
+    var helpRequestPostCount: Int = 0
         private set
 
     private var baseDeadlineEpochMs: Long = timeProviderMs() + 45 * 60_000L
@@ -159,6 +180,9 @@ class FakeExamServer(
 
     fun updateConfig(transform: (FakeServerConfig) -> FakeServerConfig) {
         _config.update(transform)
+        if (_config.value.examStatus == ExamStatus.ENDED) {
+            resolveOpenHelpRequestNonBlocking()
+        }
     }
 
     fun extendTimeMinutes(minutes: Int) {
@@ -182,6 +206,52 @@ class FakeExamServer(
         lastAcceptedSequence = maxOf(lastAcceptedSequence, seq)
     }
 
+    suspend fun resolveHelpRequestForTest(): HelpRequestRecord? = mutex.withLock {
+        val open = currentOpenHelpRequest ?: return@withLock null
+        val resolved = open.copy(
+            status = HelpRequestStatus.RESOLVED,
+            resolvedAtMs = timeProviderMs(),
+        )
+        helpRequestsById[resolved.requestId] = resolved
+        currentOpenHelpRequest = null
+        latestHelpRequest = resolved
+        resolved
+    }
+
+    private fun resolveOpenHelpRequestNonBlocking() {
+        if (!mutex.tryLock()) return
+        try {
+            val open = currentOpenHelpRequest ?: return
+            val resolved = open.copy(
+                status = HelpRequestStatus.RESOLVED,
+                resolvedAtMs = timeProviderMs(),
+            )
+            helpRequestsById[resolved.requestId] = resolved
+            currentOpenHelpRequest = null
+            latestHelpRequest = resolved
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    suspend fun sendTeacherMessageForTest(
+        text: String,
+        severity: TeacherMessageSeverity = TeacherMessageSeverity.INFO,
+        explicitSeq: Long? = null,
+    ): TeacherMessage = mutex.withLock {
+        val seq = explicitSeq ?: nextMessageSeq
+        nextMessageSeq = maxOf(nextMessageSeq, seq + 1L)
+        val message = TeacherMessage(
+            messageSeq = seq,
+            text = text.take(280),
+            severity = severity,
+            sentAtMs = timeProviderMs(),
+            bannerDismissed = false,
+        )
+        teacherMessages.add(message)
+        message
+    }
+
     fun getLatestAnswerForQuestion(questionId: String): AnswerPayload? =
         latestByQuestion[questionId]?.second
 
@@ -191,6 +261,8 @@ class FakeExamServer(
         lockedStudentIds.contains(studentId.trim().uppercase())
 
     fun getObservableEventsSnapshot(): List<ObservableEvent> = observableEvents.toList()
+
+    fun hasOpenHelpRequestForTest(): Boolean = currentOpenHelpRequest != null
 
     override suspend fun connectAndCheckVersion(
         endpoint: ExamServerEndpoint,
@@ -658,13 +730,107 @@ class FakeExamServer(
         return Result.success(Unit)
     }
 
+    override suspend fun submitHelpRequest(
+        sessionToken: String,
+        requestId: String,
+        kind: HelpRequestKind,
+    ): HelpRequestSubmitResult {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs)
+        if (currentConfig.isOffline) return HelpRequestSubmitResult.NetworkUnavailable
+        if (currentConfig.simulateForbiddenToken) return HelpRequestSubmitResult.Forbidden
+
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock HelpRequestSubmitResult.Unauthorized
+            }
+            helpRequestPostCount += 1
+            if (currentConfig.simulateHelpRateLimited) {
+                return@withLock HelpRequestSubmitResult.RateLimited(currentConfig.helpRateLimitCooldownMs)
+            }
+            helpRequestsById[requestId]?.let { existingById ->
+                return@withLock HelpRequestSubmitResult.ActiveOrResolved(existingById)
+            }
+            currentOpenHelpRequest?.let { openReq ->
+                return@withLock HelpRequestSubmitResult.ActiveOrResolved(openReq)
+            }
+
+            val now = timeProviderMs()
+            val lastCreated = lastNewHelpRequestCreatedAtMs
+            val cooldown = currentConfig.helpRateLimitCooldownMs
+            if (lastCreated != null && cooldown > 0L && (now - lastCreated) < cooldown) {
+                val remaining = (cooldown - (now - lastCreated)).coerceAtLeast(1000L)
+                return@withLock HelpRequestSubmitResult.RateLimited(remaining)
+            }
+
+            val created = HelpRequestRecord(
+                requestId = requestId,
+                kind = kind,
+                status = HelpRequestStatus.OPEN,
+                createdAtMs = now,
+                resolvedAtMs = null,
+            )
+            helpRequestsById[requestId] = created
+            currentOpenHelpRequest = created
+            latestHelpRequest = created
+            lastNewHelpRequestCreatedAtMs = now
+            HelpRequestSubmitResult.ActiveOrResolved(created)
+        }
+    }
+
+    override suspend fun getLatestHelpRequest(sessionToken: String): Result<HelpRequestRecord?> {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs / 2)
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
+
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock Result.failure(SessionExpiredException())
+            }
+            Result.success(latestHelpRequest)
+        }
+    }
+
+    override suspend fun fetchMessages(sessionToken: String, afterSeq: Long): Result<MessagesPage> {
+        val currentConfig = _config.value
+        if (currentConfig.artificialDelayMs > 0) delay(currentConfig.artificialDelayMs / 2)
+        if (currentConfig.isOffline) return Result.failure(IOException("Offline"))
+        if (currentConfig.simulateForbiddenToken) return Result.failure(SessionForbiddenException())
+        if (currentConfig.simulateMessagesError) return Result.failure(IOException("Simulated messages HTTP 500"))
+
+        return mutex.withLock {
+            if (!sessionsByToken.containsKey(sessionToken)) {
+                return@withLock Result.failure(SessionExpiredException())
+            }
+            val safeAfter = afterSeq.coerceAtLeast(0L)
+            val pageSize = currentConfig.messagesPageSize.coerceIn(1, 50)
+            val filtered = teacherMessages
+                .filter { it.messageSeq > safeAfter }
+                .sortedBy { it.messageSeq }
+            val page = filtered.take(pageSize)
+            val hasMore = filtered.size > page.size
+            val latestSeq = teacherMessages.maxOfOrNull { it.messageSeq } ?: 0L
+            Result.success(
+                MessagesPage(
+                    messages = page,
+                    latestMessageSeq = latestSeq,
+                    hasMore = hasMore,
+                )
+            )
+        }
+    }
+
     private fun currentHeartbeatLocked(currentConfig: FakeServerConfig): HeartbeatResponse {
         val now = timeProviderMs()
+        val latestSeq = teacherMessages.maxOfOrNull { it.messageSeq } ?: 0L
         return HeartbeatResponse(
             serverTimeMs = now,
             deadlineEpochMs = baseDeadlineEpochMs + (currentConfig.extensionMinutes * 60_000L),
             extensionMinutes = currentConfig.extensionMinutes,
             examStatus = currentConfig.examStatus,
+            latestMessageSeq = latestSeq,
+            helpRequestOpen = currentOpenHelpRequest != null,
         )
     }
 

@@ -142,9 +142,23 @@
 
     <!-- Review & Submission -->
     <string name="review_title">Review before submitting</string>
+    <string name="review_answers_title">Review answers</string>
+    <string name="review_flag_for_review">Flag for review</string>
+    <string name="review_flagged_badge">Flagged</string>
+    <string name="review_status_answered">Answered</string>
+    <string name="review_status_not_answered">Not answered</string>
+    <string name="review_status_not_counted">Not counted</string>
+    <string name="review_question_item_title">Question %1$d</string>
+    <string name="review_question_row_cd_plain">Question %1$d, %2$s</string>
+    <string name="review_question_row_cd_flagged">Question %1$d, %2$s, flagged</string>
+    <string name="review_summary_counts">%1$d answered · %2$d not answered · %3$d flagged</string>
+    <string name="review_submit_confirm_dialog_title">Submit exam?</string>
+    <string name="review_submit_confirm_both">%1$s and %2$s. Submit anyway?</string>
+    <string name="review_submit_confirm_single">%1$s. Submit anyway?</string>
+    <string name="review_submit_confirm_all_ready">All questions are answered. Ready to submit your exam?</string>
     <string name="review_answered_summary">Answered %1$d of %2$d questions</string>
     <string name="review_unanswered_warning">%1$d question(s) still unanswered. You can still submit or go back to finish them.</string>
-    <string name="review_unsynced_note">Note: %1$d update(s) are still saved locally and will be flushed during submission.</string>
+    <string name="review_unsynced_note">Note: %1$d answer(s) are not yet saved on the server and will sync before sending submission.</string>
     <string name="review_confirm_submit">Submit exam now</string>
     <string name="review_go_back">Return to questions</string>
     <string name="submission_pending_title">Submission pending</string>
@@ -153,6 +167,37 @@
     <string name="submission_pending_server_body">The exam server has not finalized a receipt for your exam yet. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission in a moment.</string>
     <string name="submission_retry_button">Retry submission</string>
     <string name="exam_ended_by_server_banner">Exam ended — confirming your submission…</string>
+
+    <plurals name="review_not_answered_phrase">
+        <item quantity="one">%1$d question is not answered</item>
+        <item quantity="other">%1$d questions are not answered</item>
+    </plurals>
+    <plurals name="review_flagged_phrase">
+        <item quantity="one">%1$d is flagged</item>
+        <item quantity="other">%1$d are flagged</item>
+    </plurals>
+
+    <!-- Help Button -->
+    <string name="menu_more_options">Exam menu</string>
+    <string name="help_menu_action">Ask teacher for help</string>
+    <string name="help_dialog_title">Ask teacher for help</string>
+    <string name="help_dialog_subtitle">Choose one option to alert your teacher.</string>
+    <string name="help_kind_need_help">I need help</string>
+    <string name="help_kind_technical_problem">Technical problem</string>
+    <string name="help_status_notified">Your teacher has been notified</string>
+    <string name="help_status_pending_offline">Will be sent when you are connected</string>
+    <string name="help_cooldown_seconds">Please wait %1$d seconds before sending another help request.</string>
+    <string name="help_cooldown_generic">Please wait a moment before sending another help request.</string>
+    <string name="help_rejected_notice">Your help request could not be sent right now.</string>
+
+    <!-- Teacher Messages -->
+    <string name="messages_menu_action">Messages</string>
+    <string name="messages_menu_action_count">Messages (%1$d)</string>
+    <string name="messages_sheet_title">Messages</string>
+    <string name="messages_empty">No messages from your teacher yet.</string>
+    <string name="messages_severity_info">Announcement</string>
+    <string name="messages_severity_warning">Important notice</string>
+    <string name="cd_dismiss_message">Dismiss message</string>
 
     <!-- Receipt Screen -->
     <string name="receipt_title">Exam submitted</string>
@@ -186,6 +231,11 @@
     <string name="sim_pause_exam">Pause exam on server</string>
     <string name="sim_extend_time">Extend exam (+5 min)</string>
     <string name="sim_end_exam">End exam from server</string>
+    <string name="sim_resolve_help">Resolve help request</string>
+    <string name="sim_send_teacher_info">Send info message</string>
+    <string name="sim_send_teacher_warning">Send warning message</string>
+    <string name="sim_sample_info_text">Please review your pacing.</string>
+    <string name="sim_sample_warning_text">5 minutes remaining before the deadline.</string>
     <string name="sim_force_flag_secure_fail">Simulate FLAG_SECURE failure</string>
     <string name="sim_practice_mode">Practice mode exam</string>
     <string name="sim_fast_heartbeat">Use 5 s demo heartbeat (default 10 s)</string>

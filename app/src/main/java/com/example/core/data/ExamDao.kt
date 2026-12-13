@@ -93,6 +93,9 @@ interface ExamDao {
     @Query("UPDATE active_session SET submissionState = :submissionState, idempotencyKey = :idempotencyKey WHERE id = 1")
     suspend fun updateSubmissionState(submissionState: String, idempotencyKey: String?)
 
+    @Query("UPDATE active_session SET lastShownMessageSeq = :lastShownSeq WHERE id = 1 AND lastShownMessageSeq < :lastShownSeq")
+    suspend fun updateLastShownMessageSeq(lastShownSeq: Long)
+
     @Query("DELETE FROM local_answers")
     suspend fun clearAnswers()
 
@@ -104,6 +107,48 @@ interface ExamDao {
 
     @Query("DELETE FROM queued_lifecycle_events")
     suspend fun clearLifecycleEvents()
+
+    @Query("DELETE FROM flagged_questions")
+    suspend fun clearQuestionFlags()
+
+    @Query("DELETE FROM help_requests")
+    suspend fun clearHelpRequests()
+
+    @Query("DELETE FROM teacher_messages")
+    suspend fun clearTeacherMessages()
+
+    // Question flags (local-only, wiped after submission)
+    @Query("SELECT * FROM flagged_questions WHERE flagged = 1")
+    fun observeFlaggedQuestions(): Flow<List<QuestionFlagEntity>>
+
+    @Query("SELECT * FROM flagged_questions WHERE questionId = :questionId LIMIT 1")
+    suspend fun getQuestionFlag(questionId: String): QuestionFlagEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQuestionFlag(flag: QuestionFlagEntity)
+
+    @Query("DELETE FROM flagged_questions WHERE questionId = :questionId")
+    suspend fun deleteQuestionFlag(questionId: String)
+
+    // Help request (at most one active row, persisted for idempotent retries)
+    @Query("SELECT * FROM help_requests WHERE id = 1 LIMIT 1")
+    fun observeHelpRequest(): Flow<HelpRequestEntity?>
+
+    @Query("SELECT * FROM help_requests WHERE id = 1 LIMIT 1")
+    suspend fun getHelpRequest(): HelpRequestEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertHelpRequest(helpRequest: HelpRequestEntity)
+
+    // Teacher messages (ordered by messageSeq ascending; banners tracked per messageSeq)
+    @Query("SELECT * FROM teacher_messages ORDER BY messageSeq ASC")
+    fun observeTeacherMessages(): Flow<List<TeacherMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTeacherMessagesIgnore(messages: List<TeacherMessageEntity>)
+
+    @Query("UPDATE teacher_messages SET bannerDismissed = 1 WHERE messageSeq = :messageSeq")
+    suspend fun markMessageBannerDismissed(messageSeq: Long)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertLifecycleEvent(event: QueuedLifecycleEventEntity)
@@ -126,11 +171,27 @@ interface ExamDao {
     }
 
     @Transaction
+    suspend fun persistNewTeacherMessages(
+        messages: List<TeacherMessageEntity>,
+        newLastShownSeq: Long,
+    ) {
+        if (messages.isNotEmpty()) {
+            insertTeacherMessagesIgnore(messages)
+        }
+        if (newLastShownSeq > 0L) {
+            updateLastShownMessageSeq(newLastShownSeq)
+        }
+    }
+
+    @Transaction
     suspend fun wipeExamDataAfterSubmission() {
         clearAnswers()
         clearQueue()
         clearSession()
         clearLifecycleEvents()
+        clearQuestionFlags()
+        clearHelpRequests()
+        clearTeacherMessages()
     }
 
     // Encrypted receipt-only retention (DECISIONS.md Q12)

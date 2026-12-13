@@ -8,6 +8,10 @@ import com.example.core.model.CanonicalAnswerHash
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestRecord
+import com.example.core.model.HelpRequestStatus
+import com.example.core.model.HelpRequestSubmitResult
 import com.example.core.model.JsonSerialization
 import com.example.core.model.LiveServerEvent
 import com.example.core.model.LocalAnswerState
@@ -23,6 +27,8 @@ import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
+import com.example.core.model.TeacherMessage
+import com.example.core.model.TeacherMessageSeverity
 import com.example.core.network.ExamServerApi
 import com.example.core.network.RoutingExamServerApi
 import com.example.core.security.CryptoUnavailableException
@@ -82,9 +88,12 @@ class ExamRepository(
     private val sequenceMutex = Mutex()
     private val flushMutex = Mutex()
     private val submitMutex = Mutex()
+    private val helpMutex = Mutex()
+    private val messagesMutex = Mutex()
 
     private var cachedSessionToken: String? = null
     private var cachedNextSeq: Long = 1L
+    private var cachedLastShownMessageSeq: Long = 0L
     private var consecutiveFailures: Int = 0
 
     @Volatile
@@ -139,6 +148,30 @@ class ExamRepository(
                     terminalReason = entity.terminalReason,
                 )
             }.toMap()
+        }
+
+    val flaggedQuestionIdsFlow: Flow<Set<String>> =
+        dao.observeFlaggedQuestions().map { entities ->
+            entities.filter { it.flagged }.map { it.questionId }.toSet()
+        }
+
+    val helpRequestFlow: Flow<HelpRequestRecord?> =
+        dao.observeHelpRequest().map { entity ->
+            entity?.toModel()
+        }
+
+    val teacherMessagesFlow: Flow<List<TeacherMessage>> =
+        dao.observeTeacherMessages().map { entities ->
+            entities.map { entity ->
+                TeacherMessage(
+                    messageSeq = entity.messageSeq,
+                    text = entity.text,
+                    severity = runCatching { TeacherMessageSeverity.valueOf(entity.severity) }
+                        .getOrDefault(TeacherMessageSeverity.INFO),
+                    sentAtMs = entity.sentAtMs,
+                    bannerDismissed = entity.bannerDismissed,
+                )
+            }
         }
 
     val savedReceiptsFlow: Flow<List<SavedReceiptRecord>> =
@@ -214,6 +247,7 @@ class ExamRepository(
         }
         if (!confirmed) {
             cachedSessionToken = null
+            cachedLastShownMessageSeq = 0L
             dao.wipeExamDataAfterSubmission()
             return Result.success(null)
         }
@@ -247,8 +281,20 @@ class ExamRepository(
         } else {
             1L
         }
+        val isSameSession = existingSession?.sessionId == exam.sessionId
+        val preservedLastShownMessageSeq = if (isSameSession) {
+            existingSession.lastShownMessageSeq
+        } else {
+            dao.clearTeacherMessages()
+            dao.clearHelpRequests()
+            0L
+        }
+        if (existingSession != null && existingSession.examId != exam.examId) {
+            dao.clearQuestionFlags()
+        }
 
         cachedSessionToken = loginMatch.sessionToken
+        cachedLastShownMessageSeq = preservedLastShownMessageSeq
         questionTypesById = exam.questions.associate { it.id to it.type }
         sequenceMutex.withLock {
             cachedNextSeq = preservedSeq
@@ -286,6 +332,7 @@ class ExamRepository(
                 idempotencyKey = existingSession?.idempotencyKey,
                 nextSequenceNumber = preservedSeq,
                 identityConfirmed = true,
+                lastShownMessageSeq = preservedLastShownMessageSeq,
             )
         )
         // Hydrate any server-accepted answers and lastAcceptedSequence (e.g. replacement device resume)
@@ -316,6 +363,7 @@ class ExamRepository(
         } ?: return Result.success(null)
 
         cachedSessionToken = token
+        cachedLastShownMessageSeq = session.lastShownMessageSeq
         questionTypesById = exam.questions.associate { it.id to it.type }
         sequenceMutex.withLock {
             cachedNextSeq = session.nextSequenceNumber
@@ -789,6 +837,8 @@ class ExamRepository(
                 } else {
                     flushLifecycleEvents()
                 }
+                reconcileHelpRequestFromHeartbeat(hb.helpRequestOpen)
+                syncTeacherMessagesIfNeeded(hb.latestMessageSeq)
                 Result.success(snapshot)
             },
             onFailure = { err ->
@@ -916,13 +966,17 @@ class ExamRepository(
                     _confirmedReceipt.value = confirmed.receipt
                     _submissionState.value = PersistedSubmissionState.SUBMITTED
                     persistReceiptSafely(confirmed.receipt)
+                    cachedLastShownMessageSeq = 0L
                     dao.wipeExamDataAfterSubmission()
                     cachedSessionToken = null
                 } else {
                     flushLifecycleEvents()
                     if (flushPendingAfter) {
                         flushQueue()
+                        flushPendingHelpRequest()
                     }
+                    syncHelpRequestStatus()
+                    syncTeacherMessagesIfNeeded(response.heartbeat.latestMessageSeq)
                 }
                 Result.success(snapshot)
             },
@@ -1004,6 +1058,7 @@ class ExamRepository(
                 _confirmedReceipt.value = result.receipt
                 _submissionState.value = PersistedSubmissionState.SUBMITTED
                 persistReceiptSafely(result.receipt)
+                cachedLastShownMessageSeq = 0L
                 dao.wipeExamDataAfterSubmission()
                 cachedSessionToken = null
             }
@@ -1133,10 +1188,293 @@ class ExamRepository(
         }
     }
 
+    suspend fun toggleQuestionFlag(questionId: String) {
+        val existing = dao.getQuestionFlag(questionId)
+        if (existing?.flagged == true) {
+            dao.deleteQuestionFlag(questionId)
+        } else {
+            dao.upsertQuestionFlag(QuestionFlagEntity(questionId = questionId, flagged = true))
+        }
+    }
+
+    suspend fun requestHelp(kind: HelpRequestKind): HelpRequestSubmitResult = helpMutex.withLock {
+        val token = cachedSessionToken ?: return@withLock HelpRequestSubmitResult.Unauthorized
+        val previous = dao.getHelpRequest()
+        if (previous?.status == HelpRequestStatus.OPEN.name) {
+            return@withLock HelpRequestSubmitResult.ActiveOrResolved(previous.toModel())
+        }
+
+        val requestId = if (previous?.status == HelpRequestStatus.PENDING_SEND.name) {
+            previous.requestId
+        } else {
+            UUID.randomUUID().toString()
+        }
+        val now = timeProviderMs()
+        val pendingEntity = HelpRequestEntity(
+            id = 1,
+            requestId = requestId,
+            kind = kind.name,
+            status = HelpRequestStatus.PENDING_SEND.name,
+            createdAtMs = previous?.takeIf { it.status == HelpRequestStatus.PENDING_SEND.name }?.createdAtMs ?: now,
+            resolvedAtMs = null,
+            cooldownUntilMs = 0L,
+        )
+        dao.upsertHelpRequest(pendingEntity)
+
+        return@withLock sendHelpRequestLocked(
+            token = token,
+            requestId = requestId,
+            kind = kind,
+            previousBeforeAttempt = previous,
+            nowMs = now,
+        )
+    }
+
+    suspend fun flushPendingHelpRequest(): HelpRequestSubmitResult? = helpMutex.withLock {
+        val token = cachedSessionToken ?: return@withLock null
+        val existing = dao.getHelpRequest() ?: return@withLock null
+        if (existing.status != HelpRequestStatus.PENDING_SEND.name) return@withLock null
+        val kind = runCatching { HelpRequestKind.valueOf(existing.kind) }
+            .getOrDefault(HelpRequestKind.NEED_HELP)
+        sendHelpRequestLocked(
+            token = token,
+            requestId = existing.requestId,
+            kind = kind,
+            previousBeforeAttempt = existing,
+            nowMs = timeProviderMs(),
+        )
+    }
+
+    private suspend fun sendHelpRequestLocked(
+        token: String,
+        requestId: String,
+        kind: HelpRequestKind,
+        previousBeforeAttempt: HelpRequestEntity?,
+        nowMs: Long,
+    ): HelpRequestSubmitResult {
+        return when (val result = serverApi.submitHelpRequest(token, requestId, kind)) {
+            is HelpRequestSubmitResult.ActiveOrResolved -> {
+                _isConnected.value = true
+                dao.upsertHelpRequest(result.record.toEntity())
+                result
+            }
+            HelpRequestSubmitResult.NetworkUnavailable -> {
+                _isConnected.value = false
+                result
+            }
+            is HelpRequestSubmitResult.RateLimited -> {
+                val cooldownMs = result.retryAfterMs?.coerceAtLeast(1000L) ?: 30_000L
+                val restored = if (previousBeforeAttempt != null &&
+                    previousBeforeAttempt.status != HelpRequestStatus.PENDING_SEND.name
+                ) {
+                    previousBeforeAttempt.copy(cooldownUntilMs = nowMs + cooldownMs)
+                } else {
+                    HelpRequestEntity(
+                        id = 1,
+                        requestId = requestId,
+                        kind = kind.name,
+                        status = HelpRequestStatus.RESOLVED.name,
+                        createdAtMs = nowMs,
+                        resolvedAtMs = nowMs,
+                        cooldownUntilMs = nowMs + cooldownMs,
+                    )
+                }
+                dao.upsertHelpRequest(restored)
+                result
+            }
+            HelpRequestSubmitResult.Unauthorized -> {
+                restoreOrClearHelpAfterRejectedAttempt(previousBeforeAttempt)
+                _sessionExpired.value = true
+                result
+            }
+            HelpRequestSubmitResult.Forbidden -> {
+                restoreOrClearHelpAfterRejectedAttempt(previousBeforeAttempt)
+                _sessionForbidden.value = true
+                result
+            }
+            is HelpRequestSubmitResult.Rejected -> {
+                restoreOrClearHelpAfterRejectedAttempt(previousBeforeAttempt)
+                result
+            }
+        }
+    }
+
+    private suspend fun restoreOrClearHelpAfterRejectedAttempt(previous: HelpRequestEntity?) {
+        if (previous != null && previous.status != HelpRequestStatus.PENDING_SEND.name) {
+            dao.upsertHelpRequest(previous)
+        } else if (previous == null) {
+            dao.clearHelpRequests()
+        }
+    }
+
+    suspend fun syncHelpRequestStatus(): Result<HelpRequestRecord?> = helpMutex.withLock {
+        val token = cachedSessionToken ?: return@withLock Result.failure(IllegalStateException("No active session"))
+        val res = serverApi.getLatestHelpRequest(token)
+        res.onSuccess { record ->
+            val existing = dao.getHelpRequest()
+            if (record != null) {
+                if (existing?.status != HelpRequestStatus.PENDING_SEND.name || record.status == HelpRequestStatus.OPEN) {
+                    dao.upsertHelpRequest(record.toEntity())
+                }
+            } else if (existing?.status == HelpRequestStatus.OPEN.name) {
+                dao.upsertHelpRequest(
+                    existing.copy(
+                        status = HelpRequestStatus.RESOLVED.name,
+                        resolvedAtMs = existing.resolvedAtMs ?: timeProviderMs(),
+                    )
+                )
+            }
+        }.onFailure { err ->
+            when (err) {
+                is SessionExpiredException -> _sessionExpired.value = true
+                is SessionForbiddenException -> _sessionForbidden.value = true
+            }
+        }
+        res
+    }
+
+    private suspend fun reconcileHelpRequestFromHeartbeat(helpRequestOpen: Boolean) {
+        val existing = helpMutex.withLock { dao.getHelpRequest() }
+        if (existing?.status == HelpRequestStatus.PENDING_SEND.name) {
+            flushPendingHelpRequest()
+            return
+        }
+        if (helpRequestOpen) {
+            if (existing?.status != HelpRequestStatus.OPEN.name) {
+                syncHelpRequestStatus()
+            }
+        } else if (existing?.status == HelpRequestStatus.OPEN.name) {
+            helpMutex.withLock {
+                val current = dao.getHelpRequest()
+                if (current?.status == HelpRequestStatus.OPEN.name) {
+                    dao.upsertHelpRequest(
+                        current.copy(
+                            status = HelpRequestStatus.RESOLVED.name,
+                            resolvedAtMs = current.resolvedAtMs ?: timeProviderMs(),
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun syncTeacherMessagesIfNeeded(serverLatestSeq: Long? = null): Result<Int> {
+        var addedCount = 0
+        val res: Result<Int> = messagesMutex.withLock {
+            val token = cachedSessionToken ?: return@withLock Result.failure(IllegalStateException("No active session"))
+            val session = dao.getSession()
+            var lastShown = maxOf(cachedLastShownMessageSeq, session?.lastShownMessageSeq ?: 0L)
+            if (serverLatestSeq != null && serverLatestSeq <= lastShown) {
+                return@withLock Result.success(0)
+            }
+
+            var guardPages = 0
+            while (guardPages < 50) {
+                guardPages += 1
+                val pageResult = serverApi.fetchMessages(token, afterSeq = lastShown)
+                val page = pageResult.getOrElse { err ->
+                    when (err) {
+                        is SessionExpiredException -> _sessionExpired.value = true
+                        is SessionForbiddenException -> _sessionForbidden.value = true
+                    }
+                    return@withLock Result.failure(err)
+                }
+
+                val unseen = page.messages
+                    .filter { it.messageSeq > lastShown }
+                    .sortedBy { it.messageSeq }
+                val entities = unseen.map { msg ->
+                    TeacherMessageEntity(
+                        messageSeq = msg.messageSeq,
+                        text = msg.text,
+                        severity = msg.severity.name,
+                        sentAtMs = msg.sentAtMs,
+                        bannerDismissed = false,
+                    )
+                }
+                val maxUnseenSeq = unseen.maxOfOrNull { it.messageSeq } ?: lastShown
+                val updatedLastShown = if (!page.hasMore) {
+                    maxOf(lastShown, maxUnseenSeq, page.latestMessageSeq)
+                } else {
+                    maxOf(lastShown, maxUnseenSeq)
+                }
+                dao.persistNewTeacherMessages(entities, updatedLastShown)
+                cachedLastShownMessageSeq = updatedLastShown
+                addedCount += entities.size
+
+                if (!page.hasMore || updatedLastShown <= lastShown) {
+                    break
+                }
+                lastShown = updatedLastShown
+            }
+            Result.success(addedCount)
+        }
+        return res
+    }
+
+    suspend fun onLiveTeacherMessage(message: TeacherMessage) {
+        var needsCatchUp = false
+        messagesMutex.withLock {
+            val session = dao.getSession() ?: return@withLock
+            val currentLastShown = maxOf(cachedLastShownMessageSeq, session.lastShownMessageSeq)
+            if (message.messageSeq <= currentLastShown) {
+                return@withLock
+            }
+            if (message.messageSeq == currentLastShown + 1L) {
+                dao.persistNewTeacherMessages(
+                    messages = listOf(
+                        TeacherMessageEntity(
+                            messageSeq = message.messageSeq,
+                            text = message.text,
+                            severity = message.severity.name,
+                            sentAtMs = message.sentAtMs,
+                            bannerDismissed = false,
+                        )
+                    ),
+                    newLastShownSeq = message.messageSeq,
+                )
+                cachedLastShownMessageSeq = message.messageSeq
+            } else {
+                needsCatchUp = true
+            }
+        }
+        if (needsCatchUp) {
+            syncTeacherMessagesIfNeeded(message.messageSeq)
+        }
+    }
+
+    suspend fun dismissMessageBanner(messageSeq: Long) {
+        dao.markMessageBannerDismissed(messageSeq)
+    }
+
+    private fun HelpRequestEntity.toModel(): HelpRequestRecord =
+        HelpRequestRecord(
+            requestId = requestId,
+            kind = runCatching { HelpRequestKind.valueOf(kind) }
+                .getOrDefault(HelpRequestKind.NEED_HELP),
+            status = runCatching { HelpRequestStatus.valueOf(status) }
+                .getOrDefault(HelpRequestStatus.RESOLVED),
+            createdAtMs = createdAtMs,
+            resolvedAtMs = resolvedAtMs,
+            cooldownUntilMs = cooldownUntilMs,
+        )
+
+    private fun HelpRequestRecord.toEntity(): HelpRequestEntity =
+        HelpRequestEntity(
+            id = 1,
+            requestId = requestId,
+            kind = kind.name,
+            status = status.name,
+            createdAtMs = createdAtMs,
+            resolvedAtMs = resolvedAtMs,
+            cooldownUntilMs = cooldownUntilMs,
+        )
+
     suspend fun clearAfterDismissingReceipt() {
         _confirmedReceipt.value = null
         _submissionState.value = PersistedSubmissionState.NOT_SUBMITTED
         cachedSessionToken = null
+        cachedLastShownMessageSeq = 0L
         dao.wipeExamDataAfterSubmission()
     }
 

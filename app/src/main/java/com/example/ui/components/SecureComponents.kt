@@ -56,6 +56,7 @@ import com.example.R
 import com.example.core.model.ClientError
 import com.example.core.model.ExamStatus
 import com.example.core.model.SaveState
+import com.example.core.model.TeacherMessageSeverity
 import com.example.core.network.FakeServerConfig
 import com.example.ui.theme.LocalExamSemanticColors
 
@@ -285,6 +286,8 @@ fun SimulatorControlsDialog(
     config: FakeServerConfig,
     onUpdate: ((FakeServerConfig) -> FakeServerConfig) -> Unit,
     onExtendTime: (Int) -> Unit,
+    onResolveHelp: () -> Unit = {},
+    onSendTeacherMessage: (TeacherMessageSeverity) -> Unit = {},
     onDismiss: () -> Unit,
     secureWindow: Boolean,
 ) {
@@ -387,6 +390,29 @@ fun SimulatorControlsDialog(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(stringResource(R.string.sim_end_exam))
+                    }
+                }
+                OutlinedButton(
+                    onClick = onResolveHelp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.sim_resolve_help))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onSendTeacherMessage(TeacherMessageSeverity.INFO) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.sim_send_teacher_info))
+                    }
+                    OutlinedButton(
+                        onClick = { onSendTeacherMessage(TeacherMessageSeverity.WARNING) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.sim_send_teacher_warning))
                     }
                 }
             }

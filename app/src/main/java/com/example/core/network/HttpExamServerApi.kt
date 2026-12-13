@@ -11,8 +11,13 @@ import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.ExamStatus
 import com.example.core.model.HeartbeatResponse
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestRecord
+import com.example.core.model.HelpRequestStatus
+import com.example.core.model.HelpRequestSubmitResult
 import com.example.core.model.JsonSerialization
 import com.example.core.model.LiveServerEvent
+import com.example.core.model.MessagesPage
 import com.example.core.model.ObservableEvent
 import com.example.core.model.Question
 import com.example.core.model.QuestionOption
@@ -27,6 +32,8 @@ import com.example.core.model.StudentLoginResult
 import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
+import com.example.core.model.TeacherMessage
+import com.example.core.model.TeacherMessageSeverity
 import com.example.core.security.ReceiptSignatureVerifier
 import com.example.core.security.SafeLogger
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +60,7 @@ import kotlin.math.roundToLong
 import kotlin.random.Random
 
 /**
- * Real HTTPS REST + WSS client implementing `api/openapi.yaml` (ExamMaker Student API v0.2.0-draft)
+ * Real HTTPS REST + WSS client implementing `api/openapi.yaml` (ExamMaker Student API v0.3.0-draft)
  * and `DECISIONS.md` TLS SPKI pinning + Ed25519 receipt verification.
  */
 class HttpExamServerApi(
@@ -494,6 +501,8 @@ class HttpExamServerApi(
                             deadlineEpochMs = deadline,
                             extensionMinutes = 0,
                             examStatus = parseExamStatus(dto.examStatus),
+                            latestMessageSeq = (dto.latestMessageSeq ?: 0L).coerceAtLeast(0L),
+                            helpRequestOpen = dto.helpRequestOpen ?: false,
                         )
                     )
                 }
@@ -860,6 +869,165 @@ class HttpExamServerApi(
         Result.success(Unit)
     }
 
+    override suspend fun submitHelpRequest(
+        sessionToken: String,
+        requestId: String,
+        kind: HelpRequestKind,
+    ): HelpRequestSubmitResult = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext HelpRequestSubmitResult.NetworkUnavailable
+        }
+        val bodyJson = JsonSerialization.toJson(
+            HelpRequestCreateDto(
+                requestId = requestId,
+                kind = kind.name,
+            )
+        )
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/help-request")
+            .header("Authorization", "Bearer $sessionToken")
+            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val respBody = response.body?.string().orEmpty()
+                if (response.code == 401) {
+                    return@withContext HelpRequestSubmitResult.Unauthorized
+                }
+                if (response.code == 429) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                    val retryMs = err?.retryAfterMs
+                        ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
+                    return@withContext HelpRequestSubmitResult.RateLimited(retryMs)
+                }
+                if (!response.isSuccessful) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                    if (response.code == 403 && err?.code == "FORBIDDEN") {
+                        return@withContext HelpRequestSubmitResult.Forbidden
+                    }
+                    return@withContext HelpRequestSubmitResult.Rejected(
+                        err?.message ?: "HTTP ${response.code}"
+                    )
+                }
+                val dto = JsonSerialization.fromJson<HelpRequestStatusDto>(respBody)
+                    ?: return@withContext HelpRequestSubmitResult.Rejected("Invalid help request JSON")
+                HelpRequestSubmitResult.ActiveOrResolved(mapHelpRequestStatusDto(dto))
+            }
+        } catch (e: IOException) {
+            HelpRequestSubmitResult.NetworkUnavailable
+        }
+    }
+
+    override suspend fun getLatestHelpRequest(
+        sessionToken: String,
+    ): Result<HelpRequestRecord?> = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/help-request")
+            .header("Authorization", "Bearer $sessionToken")
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val respBody = response.body?.string().orEmpty()
+                when {
+                    response.code == 401 -> Result.failure(SessionExpiredException())
+                    response.code == 404 -> Result.success(null)
+                    !response.isSuccessful -> {
+                        val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                        if (response.code == 403 && err?.code == "FORBIDDEN") {
+                            Result.failure(SessionForbiddenException())
+                        } else {
+                            Result.failure(
+                                ApiHttpException(
+                                    httpCode = response.code,
+                                    errorCode = err?.code ?: "ERR-HELP-${response.code}",
+                                    serverMessage = err?.message ?: "HTTP ${response.code}",
+                                    retryable = err?.retryable ?: (response.code >= 500),
+                                )
+                            )
+                        }
+                    }
+                    else -> {
+                        val dto = JsonSerialization.fromJson<HelpRequestStatusDto>(respBody)
+                            ?: return@withContext Result.failure(IOException("Invalid help request JSON"))
+                        Result.success(mapHelpRequestStatusDto(dto))
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun fetchMessages(
+        sessionToken: String,
+        afterSeq: Long,
+    ): Result<MessagesPage> = withContext(Dispatchers.IO) {
+        val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
+            return@withContext Result.failure(it)
+        }
+        val safeAfter = afterSeq.coerceAtLeast(0L)
+        val request = Request.Builder()
+            .url("${baseHttpsUrl(endpoint)}/v1/messages?after=$safeAfter")
+            .header("Authorization", "Bearer $sessionToken")
+            .get()
+            .build()
+
+        try {
+            client.newCall(request).execute().use { response ->
+                val respBody = response.body?.string().orEmpty()
+                if (response.code == 401) {
+                    return@withContext Result.failure(SessionExpiredException())
+                }
+                if (!response.isSuccessful) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                    if (response.code == 403 && err?.code == "FORBIDDEN") {
+                        return@withContext Result.failure(SessionForbiddenException())
+                    }
+                    return@withContext Result.failure(
+                        ApiHttpException(
+                            httpCode = response.code,
+                            errorCode = err?.code ?: "ERR-MSG-${response.code}",
+                            serverMessage = err?.message ?: "HTTP ${response.code}",
+                            retryable = err?.retryable ?: (response.code >= 500),
+                        )
+                    )
+                }
+                val dto = JsonSerialization.fromJson<MessagesResponseDto>(respBody)
+                    ?: return@withContext Result.failure(IOException("Invalid messages JSON"))
+                val mapped = dto.messages.orEmpty()
+                    .map { msg ->
+                        TeacherMessage(
+                            messageSeq = msg.messageSeq,
+                            text = msg.text.take(280),
+                            severity = parseSeverity(msg.severity),
+                            sentAtMs = msg.sentAtMs,
+                            bannerDismissed = false,
+                        )
+                    }
+                    .sortedBy { it.messageSeq }
+                val highestSeq = maxOf(
+                    (dto.latestMessageSeq ?: 0L).coerceAtLeast(0L),
+                    mapped.maxOfOrNull { it.messageSeq } ?: 0L,
+                )
+                Result.success(
+                    MessagesPage(
+                        messages = mapped,
+                        latestMessageSeq = highestSeq,
+                        hasMore = dto.hasMore ?: false,
+                    )
+                )
+            }
+        } catch (e: IOException) {
+            Result.failure(e)
+        }
+    }
+
     override suspend fun fetchAssetBytes(
         sessionToken: String,
         assetId: String,
@@ -982,8 +1150,46 @@ class HttpExamServerApi(
                 reason = runCatching { SessionRevokeReason.valueOf(dto.reason.orEmpty()) }
                     .getOrDefault(SessionRevokeReason.EXPIRED_OR_UNKNOWN)
             )
+            "teacher.message" -> {
+                val seq = dto.messageSeq
+                val text = dto.text
+                if (seq != null && seq >= 1L && !text.isNullOrBlank()) {
+                    LiveServerEvent.TeacherMessageReceived(
+                        TeacherMessage(
+                            messageSeq = seq,
+                            text = text.take(280),
+                            severity = parseSeverity(dto.severity.orEmpty()),
+                            sentAtMs = dto.sentAtMs ?: System.currentTimeMillis(),
+                            bannerDismissed = false,
+                        )
+                    )
+                } else {
+                    null
+                }
+            }
             else -> null
         }
+    }
+
+    private fun mapHelpRequestStatusDto(dto: HelpRequestStatusDto): HelpRequestRecord {
+        val kind = runCatching { HelpRequestKind.valueOf(dto.kind) }
+            .getOrDefault(HelpRequestKind.NEED_HELP)
+        val status = when (dto.status) {
+            "OPEN" -> HelpRequestStatus.OPEN
+            else -> HelpRequestStatus.RESOLVED
+        }
+        return HelpRequestRecord(
+            requestId = dto.requestId,
+            kind = kind,
+            status = status,
+            createdAtMs = dto.createdAtMs,
+            resolvedAtMs = dto.resolvedAtMs,
+        )
+    }
+
+    private fun parseSeverity(raw: String): TeacherMessageSeverity = when (raw) {
+        "WARNING" -> TeacherMessageSeverity.WARNING
+        else -> TeacherMessageSeverity.INFO
     }
 
     private fun fetchSessionStateRaw(

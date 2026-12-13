@@ -1,5 +1,6 @@
 package com.example.core.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -74,6 +75,8 @@ data class SessionStateEntity(
     val idempotencyKey: String? = null,
     val nextSequenceNumber: Long = 1L,
     val identityConfirmed: Boolean = false,
+    @ColumnInfo(defaultValue = "0")
+    val lastShownMessageSeq: Long = 0L,
 )
 
 /**
@@ -100,4 +103,41 @@ data class QueuedLifecycleEventEntity(
     val clientTimestampMs: Long,
     val durationMs: Long? = null,
     val sent: Boolean = false,
+)
+
+/**
+ * Local-only per-question review flags. Never transmitted to the server and wiped on submission.
+ */
+@Entity(tableName = "flagged_questions")
+data class QuestionFlagEntity(
+    @PrimaryKey val questionId: String,
+    val flagged: Boolean = true,
+)
+
+/**
+ * Current or pending student help request (at most one active row, keyed by id = 1).
+ * Stores the client-generated UUID requestId for idempotent retries across network drops/restarts.
+ */
+@Entity(tableName = "help_requests")
+data class HelpRequestEntity(
+    @PrimaryKey val id: Int = 1,
+    val requestId: String,
+    val kind: String,
+    val status: String,
+    val createdAtMs: Long,
+    val resolvedAtMs: Long? = null,
+    val cooldownUntilMs: Long = 0L,
+)
+
+/**
+ * Teacher broadcast or targeted plain-text messages received for the active session.
+ * Wiped on submission or when the session ends.
+ */
+@Entity(tableName = "teacher_messages")
+data class TeacherMessageEntity(
+    @PrimaryKey val messageSeq: Long,
+    val text: String,
+    val severity: String,
+    val sentAtMs: Long,
+    val bannerDismissed: Boolean = false,
 )

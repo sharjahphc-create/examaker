@@ -7,7 +7,11 @@ import com.example.core.model.AnswerEvent
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.HeartbeatResponse
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestRecord
+import com.example.core.model.HelpRequestSubmitResult
 import com.example.core.model.LiveServerEvent
+import com.example.core.model.MessagesPage
 import com.example.core.model.ObservableEvent
 import com.example.core.model.ResyncResponse
 import com.example.core.model.ServerConnectionResult
@@ -109,6 +113,27 @@ interface ExamServerApi {
         }
         return Result.success(Unit)
     }
+
+    suspend fun submitHelpRequest(
+        sessionToken: String,
+        requestId: String,
+        kind: HelpRequestKind,
+    ): HelpRequestSubmitResult = HelpRequestSubmitResult.Rejected("Help requests not supported")
+
+    suspend fun getLatestHelpRequest(
+        sessionToken: String,
+    ): Result<HelpRequestRecord?> = Result.success(null)
+
+    suspend fun fetchMessages(
+        sessionToken: String,
+        afterSeq: Long,
+    ): Result<MessagesPage> = Result.success(
+        MessagesPage(
+            messages = emptyList(),
+            latestMessageSeq = 0L,
+            hasMore = false,
+        )
+    )
 
     suspend fun fetchAssetBytes(
         sessionToken: String,

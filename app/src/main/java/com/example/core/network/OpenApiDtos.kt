@@ -1,7 +1,7 @@
 package com.example.core.network
 
 /**
- * Moshi wire DTOs matching `api/openapi.yaml` (ExamMaker Student API v0.2.0-draft).
+ * Moshi wire DTOs matching `api/openapi.yaml` (ExamMaker Student API v0.3.0-draft).
  */
 internal data class HelloDto(
     val apiVersion: Int,
@@ -116,6 +116,8 @@ internal data class HeartbeatResponseDto(
     val serverTimeMs: Long,
     val examStatus: String,
     val studentDeadlineMs: Long? = null,
+    val latestMessageSeq: Long? = null,
+    val helpRequestOpen: Boolean? = null,
 )
 
 internal data class SubmissionRequestDto(
@@ -152,6 +154,32 @@ internal data class LifecycleBatchRequestDto(
     val events: List<LifecycleEventDto>,
 )
 
+internal data class HelpRequestCreateDto(
+    val requestId: String,
+    val kind: String,
+)
+
+internal data class HelpRequestStatusDto(
+    val requestId: String,
+    val kind: String,
+    val status: String,
+    val createdAtMs: Long,
+    val resolvedAtMs: Long? = null,
+)
+
+internal data class TeacherMessageDto(
+    val messageSeq: Long,
+    val text: String,
+    val severity: String,
+    val sentAtMs: Long,
+)
+
+internal data class MessagesResponseDto(
+    val messages: List<TeacherMessageDto>? = null,
+    val latestMessageSeq: Long? = null,
+    val hasMore: Boolean? = null,
+)
+
 internal data class ApiErrorDto(
     val code: String,
     val message: String,
@@ -165,4 +193,8 @@ internal data class WsLiveMessageDto(
     val studentDeadlineMs: Long? = null,
     val serverTimeMs: Long? = null,
     val reason: String? = null,
+    val messageSeq: Long? = null,
+    val text: String? = null,
+    val severity: String? = null,
+    val sentAtMs: Long? = null,
 )

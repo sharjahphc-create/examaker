@@ -6,7 +6,11 @@ import com.example.core.model.AnswerEvent
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamServerEndpoint
 import com.example.core.model.HeartbeatResponse
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestRecord
+import com.example.core.model.HelpRequestSubmitResult
 import com.example.core.model.LiveServerEvent
+import com.example.core.model.MessagesPage
 import com.example.core.model.ObservableEvent
 import com.example.core.model.ResyncResponse
 import com.example.core.model.ServerConnectionResult
@@ -110,6 +114,21 @@ class RoutingExamServerApi(
         sessionToken: String,
         events: List<ObservableEvent>,
     ): Result<Unit> = currentApi().reportObservableEventBatch(sessionToken, events)
+
+    override suspend fun submitHelpRequest(
+        sessionToken: String,
+        requestId: String,
+        kind: HelpRequestKind,
+    ): HelpRequestSubmitResult = currentApi().submitHelpRequest(sessionToken, requestId, kind)
+
+    override suspend fun getLatestHelpRequest(
+        sessionToken: String,
+    ): Result<HelpRequestRecord?> = currentApi().getLatestHelpRequest(sessionToken)
+
+    override suspend fun fetchMessages(
+        sessionToken: String,
+        afterSeq: Long,
+    ): Result<MessagesPage> = currentApi().fetchMessages(sessionToken, afterSeq)
 
     override suspend fun fetchAssetBytes(sessionToken: String, assetId: String): Result<ByteArray> =
         currentApi().fetchAssetBytes(sessionToken, assetId)

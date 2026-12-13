@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,19 +27,31 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -67,8 +80,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
@@ -78,10 +93,14 @@ import com.example.core.model.AnswerAckStatus
 import com.example.core.model.AnswerPayload
 import com.example.core.model.ExamPackage
 import com.example.core.model.ExamStatus
+import com.example.core.model.HelpRequestKind
+import com.example.core.model.HelpRequestStatus
 import com.example.core.model.Question
 import com.example.core.model.QuestionOption
 import com.example.core.model.QuestionType
 import com.example.core.model.SaveState
+import com.example.core.model.TeacherMessage
+import com.example.core.model.TeacherMessageSeverity
 import com.example.ui.ExamUiState
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.NoticeDialog
@@ -89,6 +108,8 @@ import com.example.ui.components.SaveStateBadge
 import com.example.ui.components.SecureAlertDialog
 import com.example.ui.theme.ExamMakerTheme
 import com.example.ui.theme.JetBrainsMonoFamily
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,9 +121,16 @@ fun ExamScreen(
     onDiscreteAnswer: (String, AnswerPayload) -> Unit,
     onShortAnswerChanged: (String, String) -> Unit,
     onClearAnswer: (String) -> Unit,
+    onToggleFlag: (String) -> Unit,
     onOpenReview: () -> Unit,
-    onDismissReview: () -> Unit,
     onSubmitExam: () -> Unit,
+    onOpenHelpDialog: () -> Unit,
+    onDismissHelpDialog: () -> Unit,
+    onSubmitHelpRequest: (HelpRequestKind) -> Unit,
+    onDismissHelpCooldownNotice: () -> Unit,
+    onOpenMessagesDialog: () -> Unit,
+    onDismissMessagesDialog: () -> Unit,
+    onDismissMessageBanner: (Long) -> Unit,
     onOpenSyncDetails: () -> Unit,
     onDismissSyncDetails: () -> Unit,
     onRetrySync: () -> Unit,
@@ -113,8 +141,14 @@ fun ExamScreen(
 ) {
     val exam = state.exam ?: return
     val currentQuestion = exam.questions.getOrNull(state.currentQuestionIndex) ?: return
+    var showExamMenu by remember { mutableStateOf(false) }
 
-    BackHandler {
+    val helpIsOpen = state.helpRequest?.status == HelpRequestStatus.OPEN
+    val canAskForHelp = (state.clock.examStatus == ExamStatus.ACTIVE || state.clock.examStatus == ExamStatus.PAUSED) &&
+        !helpIsOpen &&
+        !state.isSubmittingHelpRequest
+
+    BackHandler(enabled = state.clock.examStatus != ExamStatus.NOT_STARTED) {
         onOpenReview()
     }
 
@@ -166,49 +200,128 @@ fun ExamScreen(
         )
     }
 
-    if (state.showReviewDialog) {
-        val answeredCount = exam.questions.count { q ->
-            val answer = state.answers[q.id]?.payload
-            answer != null && !answer.isEmpty()
-        }
-        val unansweredCount = exam.questions.size - answeredCount
-
+    if (state.showHelpDialog) {
         SecureAlertDialog(
-            onDismissRequest = onDismissReview,
-            title = { Text(stringResource(R.string.review_title)) },
+            onDismissRequest = onDismissHelpDialog,
+            title = { Text(stringResource(R.string.help_dialog_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = stringResource(R.string.review_answered_summary, answeredCount, exam.questions.size),
-                        style = MaterialTheme.typography.titleMedium,
+                        text = stringResource(R.string.help_dialog_subtitle),
+                        style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (unansweredCount > 0) {
-                        Text(
-                            text = stringResource(R.string.review_unanswered_warning, unansweredCount),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.error,
-                        )
+                    Button(
+                        onClick = { onSubmitHelpRequest(HelpRequestKind.NEED_HELP) },
+                        enabled = !state.isSubmittingHelpRequest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("help_choice_need_help"),
+                    ) {
+                        Text(stringResource(R.string.help_kind_need_help))
                     }
-                    if (state.syncStatus.pendingEventCount > 0) {
-                        Text(
-                            text = stringResource(R.string.review_unsynced_note, state.syncStatus.pendingEventCount),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    OutlinedButton(
+                        onClick = { onSubmitHelpRequest(HelpRequestKind.TECHNICAL_PROBLEM) },
+                        enabled = !state.isSubmittingHelpRequest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("help_choice_technical"),
+                    ) {
+                        Text(stringResource(R.string.help_kind_technical_problem))
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissHelpDialog,
+                    modifier = Modifier.testTag("help_cancel_button"),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (state.showMessagesDialog) {
+        SecureAlertDialog(
+            onDismissRequest = onDismissMessagesDialog,
+            title = { Text(stringResource(R.string.messages_sheet_title)) },
+            text = {
+                if (state.teacherMessages.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.messages_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("messages_empty_text"),
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        state.teacherMessages.asReversed().forEach { message ->
+                            val isWarning = message.severity == TeacherMessageSeverity.WARNING
+                            Surface(
+                                color = if (isWarning) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                contentColor = if (isWarning) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("message_list_item_${message.messageSeq}"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = if (isWarning) {
+                                                stringResource(R.string.messages_severity_warning)
+                                            } else {
+                                                stringResource(R.string.messages_severity_info)
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = formatMessageTimestamp(message.sentAtMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                    // Plain text only — never Linkify or HTML-parse teacher messages
+                                    Text(
+                                        text = message.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = onSubmitExam,
-                    modifier = Modifier.testTag("confirm_submit_exam_button"),
+                TextButton(
+                    onClick = onDismissMessagesDialog,
+                    modifier = Modifier.testTag("messages_close_button"),
                 ) {
-                    Text(stringResource(R.string.review_confirm_submit))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissReview) {
-                    Text(stringResource(R.string.review_go_back))
+                    Text(stringResource(R.string.action_close))
                 }
             },
         )
@@ -281,6 +394,71 @@ fun ExamScreen(
                             Icon(
                                 imageVector = Icons.Filled.Tune,
                                 contentDescription = stringResource(R.string.cd_simulator_settings),
+                            )
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showExamMenu = true },
+                            modifier = Modifier.testTag("exam_menu_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = stringResource(R.string.menu_more_options),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showExamMenu,
+                            onDismissRequest = { showExamMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.help_menu_action)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = canAskForHelp,
+                                onClick = {
+                                    showExamMenu = false
+                                    onOpenHelpDialog()
+                                },
+                                modifier = Modifier.testTag("menu_ask_help"),
+                            )
+                            val messagesLabel = if (state.teacherMessages.isNotEmpty()) {
+                                stringResource(R.string.messages_menu_action_count, state.teacherMessages.size)
+                            } else {
+                                stringResource(R.string.messages_menu_action)
+                            }
+                            DropdownMenuItem(
+                                text = { Text(messagesLabel) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Notifications,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showExamMenu = false
+                                    onOpenMessagesDialog()
+                                },
+                                modifier = Modifier.testTag("menu_messages"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.review_answers_title)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Checklist,
+                                        contentDescription = null,
+                                    )
+                                },
+                                enabled = state.clock.examStatus != ExamStatus.NOT_STARTED,
+                                onClick = {
+                                    showExamMenu = false
+                                    onOpenReview()
+                                },
+                                modifier = Modifier.testTag("menu_review_answers"),
                             )
                         }
                     }
@@ -396,6 +574,46 @@ fun ExamScreen(
                     return@Column
                 }
 
+                // Unseen teacher messages as non-blocking dismissible banners at top of screen
+                val unseenMessages = state.teacherMessages.filter { !it.bannerDismissed }
+                unseenMessages.forEach { message ->
+                    TeacherMessageBanner(
+                        message = message,
+                        onDismiss = { onDismissMessageBanner(message.messageSeq) },
+                    )
+                }
+
+                // Help request status or rate-limit cooldown banner
+                when (state.helpRequest?.status) {
+                    HelpRequestStatus.OPEN -> {
+                        HelpStatusBanner(
+                            icon = Icons.Filled.CheckCircle,
+                            text = stringResource(R.string.help_status_notified),
+                            isWarning = false,
+                            testTag = "help_open_banner",
+                        )
+                    }
+                    HelpRequestStatus.PENDING_SEND -> {
+                        HelpStatusBanner(
+                            icon = Icons.Filled.CloudQueue,
+                            text = stringResource(R.string.help_status_pending_offline),
+                            isWarning = false,
+                            testTag = "help_pending_banner",
+                        )
+                    }
+                    HelpRequestStatus.RESOLVED, null -> Unit
+                }
+
+                state.helpCooldownNotice?.let { cooldownMsg ->
+                    HelpStatusBanner(
+                        icon = Icons.Filled.Warning,
+                        text = cooldownMsg,
+                        isWarning = true,
+                        testTag = "help_cooldown_banner",
+                        onDismiss = onDismissHelpCooldownNotice,
+                    )
+                }
+
                 // Waiting for teacher start banner (OpenAPI ExamStatus.NOT_STARTED)
                 if (state.clock.examStatus == ExamStatus.NOT_STARTED) {
                     Card(
@@ -500,6 +718,7 @@ fun ExamScreen(
                         val isAnswered = answerEntry?.payload?.isEmpty() == false
                         val isRejected = answerEntry?.terminalStatus == AnswerAckStatus.REJECTED ||
                             answerEntry?.terminalStatus == AnswerAckStatus.LATE_REJECTED
+                        val isFlagged = q.id in state.flaggedQuestionIds
                         val isSelected = index == state.currentQuestionIndex
                         FilterChip(
                             selected = isSelected,
@@ -527,6 +746,17 @@ fun ExamScreen(
                                 }
                                 else -> null
                             },
+                            trailingIcon = if (isFlagged) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Filled.Flag,
+                                        contentDescription = stringResource(R.string.review_flagged_badge),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .testTag("question_chip_${index + 1}"),
@@ -536,6 +766,7 @@ fun ExamScreen(
 
                 // Question Card
                 val currentSaved = state.answers[currentQuestion.id]
+                val isCurrentFlagged = currentQuestion.id in state.flaggedQuestionIds
                 QuestionCard(
                     question = currentQuestion,
                     questionIndex = state.currentQuestionIndex,
@@ -543,8 +774,10 @@ fun ExamScreen(
                     savedAnswer = currentSaved?.payload,
                     questionSaveState = currentSaved?.saveState,
                     terminalStatus = currentSaved?.terminalStatus,
+                    isFlagged = isCurrentFlagged,
                     loadedAssets = state.loadedAssets,
                     enabled = state.clock.examStatus == ExamStatus.ACTIVE,
+                    onToggleFlag = { onToggleFlag(currentQuestion.id) },
                     onDiscreteAnswer = { payload -> onDiscreteAnswer(currentQuestion.id, payload) },
                     onShortAnswerChanged = { text -> onShortAnswerChanged(currentQuestion.id, text) },
                     onClearAnswer = { onClearAnswer(currentQuestion.id) },
@@ -700,6 +933,149 @@ private fun DeviceWarningBanner(
 }
 
 @Composable
+private fun TeacherMessageBanner(
+    message: TeacherMessage,
+    onDismiss: () -> Unit,
+) {
+    val isWarning = message.severity == TeacherMessageSeverity.WARNING
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = if (isWarning) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            },
+            contentColor = if (isWarning) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            },
+        ),
+        border = if (isWarning) {
+            BorderStroke(1.5.dp, MaterialTheme.colorScheme.error)
+        } else {
+            null
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics {
+                liveRegion = if (isWarning) LiveRegionMode.Assertive else LiveRegionMode.Polite
+            }
+            .testTag("teacher_message_banner_${message.messageSeq}"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (isWarning) Icons.Filled.Warning else Icons.Filled.Info,
+                contentDescription = if (isWarning) {
+                    stringResource(R.string.messages_severity_warning)
+                } else {
+                    stringResource(R.string.messages_severity_info)
+                },
+                modifier = Modifier.size(20.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = if (isWarning) {
+                        stringResource(R.string.messages_severity_warning)
+                    } else {
+                        stringResource(R.string.messages_severity_info)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                // Plain text only — never Linkify or HTML-parse teacher messages
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.testTag("teacher_message_text_${message.messageSeq}"),
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("dismiss_message_banner_${message.messageSeq}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.cd_dismiss_message),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HelpStatusBanner(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    isWarning: Boolean,
+    testTag: String,
+    onDismiss: (() -> Unit)? = null,
+) {
+    Surface(
+        color = if (isWarning) {
+            MaterialTheme.colorScheme.tertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        contentColor = if (isWarning) {
+            MaterialTheme.colorScheme.onTertiaryContainer
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = if (onDismiss != null) 4.dp else 12.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f),
+            )
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("dismiss_help_cooldown_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.action_close),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatMessageTimestamp(timestampMs: Long): String {
+    if (timestampMs <= 0L) return ""
+    return DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(Date(timestampMs))
+}
+
+@Composable
 private fun QuestionCard(
     question: Question,
     questionIndex: Int,
@@ -707,8 +1083,10 @@ private fun QuestionCard(
     savedAnswer: AnswerPayload?,
     questionSaveState: SaveState?,
     terminalStatus: AnswerAckStatus?,
+    isFlagged: Boolean,
     loadedAssets: Map<String, ByteArray>,
     enabled: Boolean,
+    onToggleFlag: () -> Unit,
     onDiscreteAnswer: (AnswerPayload) -> Unit,
     onShortAnswerChanged: (String) -> Unit,
     onClearAnswer: () -> Unit,
@@ -977,15 +1355,34 @@ private fun QuestionCard(
                 }
             }
 
-            if (savedAnswer != null && !savedAnswer.isEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = isFlagged,
+                    onClick = onToggleFlag,
+                    label = { Text(stringResource(R.string.review_flag_for_review)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isFlagged) Icons.Filled.Flag else Icons.Outlined.Flag,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("flag_question_${question.id}"),
+                )
+
+                if (savedAnswer != null && !savedAnswer.isEmpty()) {
                     TextButton(
                         onClick = onClearAnswer,
                         enabled = enabled,
-                        modifier = Modifier.testTag("clear_answer_${question.id}"),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("clear_answer_${question.id}"),
                     ) {
                         Text(stringResource(R.string.exam_clear_answer))
                     }
@@ -1101,9 +1498,16 @@ private fun ExamScreenPreview() {
             onDiscreteAnswer = { _, _ -> },
             onShortAnswerChanged = { _, _ -> },
             onClearAnswer = {},
+            onToggleFlag = {},
             onOpenReview = {},
-            onDismissReview = {},
             onSubmitExam = {},
+            onOpenHelpDialog = {},
+            onDismissHelpDialog = {},
+            onSubmitHelpRequest = {},
+            onDismissHelpCooldownNotice = {},
+            onOpenMessagesDialog = {},
+            onDismissMessagesDialog = {},
+            onDismissMessageBanner = {},
             onOpenSyncDetails = {},
             onDismissSyncDetails = {},
             onRetrySync = {},

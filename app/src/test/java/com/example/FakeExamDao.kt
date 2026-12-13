@@ -1,11 +1,14 @@
 package com.example
 
 import com.example.core.data.ExamDao
+import com.example.core.data.HelpRequestEntity
 import com.example.core.data.LocalAnswerEntity
+import com.example.core.data.QuestionFlagEntity
 import com.example.core.data.QueuedEventEntity
 import com.example.core.data.QueuedLifecycleEventEntity
 import com.example.core.data.SavedReceiptEntity
 import com.example.core.data.SessionStateEntity
+import com.example.core.data.TeacherMessageEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
@@ -19,6 +22,9 @@ class FakeExamDao : ExamDao {
     private val session = MutableStateFlow<SessionStateEntity?>(null)
     private val savedReceipts = MutableStateFlow<Map<String, SavedReceiptEntity>>(emptyMap())
     private val lifecycleEvents = MutableStateFlow<Map<String, QueuedLifecycleEventEntity>>(emptyMap())
+    private val flags = MutableStateFlow<Map<String, QuestionFlagEntity>>(emptyMap())
+    private val helpRequest = MutableStateFlow<HelpRequestEntity?>(null)
+    private val teacherMessages = MutableStateFlow<Map<Long, TeacherMessageEntity>>(emptyMap())
 
     override fun observeAnswers(): Flow<List<LocalAnswerEntity>> =
         answers.map { it.values.toList() }
@@ -168,6 +174,15 @@ class FakeExamDao : ExamDao {
         }
     }
 
+    override suspend fun updateLastShownMessageSeq(lastShownSeq: Long) {
+        mutex.withLock {
+            val current = session.value ?: return@withLock
+            if (current.lastShownMessageSeq < lastShownSeq) {
+                session.value = current.copy(lastShownMessageSeq = lastShownSeq)
+            }
+        }
+    }
+
     override suspend fun clearAnswers() {
         mutex.withLock { answers.value = emptyMap() }
     }
@@ -182,6 +197,64 @@ class FakeExamDao : ExamDao {
 
     override suspend fun clearLifecycleEvents() {
         mutex.withLock { lifecycleEvents.value = emptyMap() }
+    }
+
+    override suspend fun clearQuestionFlags() {
+        mutex.withLock { flags.value = emptyMap() }
+    }
+
+    override suspend fun clearHelpRequests() {
+        mutex.withLock { helpRequest.value = null }
+    }
+
+    override suspend fun clearTeacherMessages() {
+        mutex.withLock { teacherMessages.value = emptyMap() }
+    }
+
+    override fun observeFlaggedQuestions(): Flow<List<QuestionFlagEntity>> =
+        flags.map { map -> map.values.filter { it.flagged } }
+
+    override suspend fun getQuestionFlag(questionId: String): QuestionFlagEntity? =
+        mutex.withLock { flags.value[questionId] }
+
+    override suspend fun upsertQuestionFlag(flag: QuestionFlagEntity) {
+        mutex.withLock { flags.value = flags.value + (flag.questionId to flag) }
+    }
+
+    override suspend fun deleteQuestionFlag(questionId: String) {
+        mutex.withLock { flags.value = flags.value - questionId }
+    }
+
+    override fun observeHelpRequest(): Flow<HelpRequestEntity?> = helpRequest
+
+    override suspend fun getHelpRequest(): HelpRequestEntity? = mutex.withLock { helpRequest.value }
+
+    override suspend fun upsertHelpRequest(helpRequest: HelpRequestEntity) {
+        mutex.withLock { this.helpRequest.value = helpRequest }
+    }
+
+    override fun observeTeacherMessages(): Flow<List<TeacherMessageEntity>> =
+        teacherMessages.map { map -> map.values.sortedBy { it.messageSeq } }
+
+    override suspend fun insertTeacherMessagesIgnore(messages: List<TeacherMessageEntity>) {
+        mutex.withLock {
+            val updated = teacherMessages.value.toMutableMap()
+            for (msg in messages) {
+                if (!updated.containsKey(msg.messageSeq)) {
+                    updated[msg.messageSeq] = msg
+                }
+            }
+            teacherMessages.value = updated
+        }
+    }
+
+    override suspend fun markMessageBannerDismissed(messageSeq: Long) {
+        mutex.withLock {
+            val existing = teacherMessages.value[messageSeq] ?: return@withLock
+            teacherMessages.value = teacherMessages.value + (
+                messageSeq to existing.copy(bannerDismissed = true)
+                )
+        }
     }
 
     override suspend fun insertLifecycleEvent(event: QueuedLifecycleEventEntity) {

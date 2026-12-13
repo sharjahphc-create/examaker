@@ -220,7 +220,63 @@ data class HeartbeatResponse(
     val deadlineEpochMs: Long,
     val extensionMinutes: Int,
     val examStatus: ExamStatus,
+    val latestMessageSeq: Long = 0L,
+    val helpRequestOpen: Boolean = false,
 )
+
+enum class HelpRequestKind {
+    NEED_HELP,
+    TECHNICAL_PROBLEM,
+}
+
+enum class HelpRequestStatus {
+    PENDING_SEND,
+    OPEN,
+    RESOLVED,
+}
+
+data class HelpRequestRecord(
+    val requestId: String,
+    val kind: HelpRequestKind,
+    val status: HelpRequestStatus,
+    val createdAtMs: Long,
+    val resolvedAtMs: Long? = null,
+    val cooldownUntilMs: Long = 0L,
+)
+
+sealed interface HelpRequestSubmitResult {
+    data class ActiveOrResolved(val record: HelpRequestRecord) : HelpRequestSubmitResult
+    data class RateLimited(val retryAfterMs: Long? = null) : HelpRequestSubmitResult
+    data object NetworkUnavailable : HelpRequestSubmitResult
+    data object Unauthorized : HelpRequestSubmitResult
+    data object Forbidden : HelpRequestSubmitResult
+    data class Rejected(val detail: String = "") : HelpRequestSubmitResult
+}
+
+enum class TeacherMessageSeverity {
+    INFO,
+    WARNING,
+}
+
+data class TeacherMessage(
+    val messageSeq: Long,
+    val text: String,
+    val severity: TeacherMessageSeverity,
+    val sentAtMs: Long,
+    val bannerDismissed: Boolean = false,
+)
+
+data class MessagesPage(
+    val messages: List<TeacherMessage>,
+    val latestMessageSeq: Long,
+    val hasMore: Boolean,
+)
+
+enum class ReviewQuestionStatus {
+    ANSWERED,
+    NOT_ANSWERED,
+    NOT_COUNTED,
+}
 
 data class ResyncResponse(
     val acknowledgedEventIds: Set<String>,
@@ -291,6 +347,10 @@ sealed interface LiveServerEvent {
 
     data class SessionRevoked(
         val reason: SessionRevokeReason,
+    ) : LiveServerEvent
+
+    data class TeacherMessageReceived(
+        val message: TeacherMessage,
     ) : LiveServerEvent
 
     data object Reconnected : LiveServerEvent

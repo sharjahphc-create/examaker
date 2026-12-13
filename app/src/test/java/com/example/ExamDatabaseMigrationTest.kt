@@ -19,7 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Verifies every explicit Room migration step (1->2, 2->3, 3->4, and full 1->4 chain)
+ * Verifies every explicit Room migration step (1->2, 2->3, 3->4, 4->5, and full 1->5 chain)
  * using exported schema JSONs and `MigrationTestHelper`, and proves that an unknown/unsupported
  * schema version fails CLOSED without silently wiping existing student data.
  */
@@ -132,8 +132,57 @@ class ExamDatabaseMigrationTest {
     }
 
     @Test
-    fun `migrate 1 to 4 full chain opens cleanly with ExamDatabase DAO`() = runBlocking {
-        val dbName = "migration_1_4_full.db"
+    fun `migrate 4 to 5 preserves session and answers and creates Tier 1 tables and column`() {
+        val dbName = "migration_4_5.db"
+        helper.createDatabase(dbName, 4).apply {
+            execSQL(
+                """
+                INSERT INTO local_answers
+                (questionId, examId, sessionId, encryptedPayload, latestSequenceNumber, updatedAtMs, saveState, terminalStatus, terminalReason)
+                VALUES ('q_4', 'exam_1', 'sess_1', 'ENC:ans4', 5, 5000, 'REJECTED', 'LATE_REJECTED', 'DEADLINE_PASSED')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO active_session
+                (id, endpointJson, studentId, studentName, encryptedSessionToken, examId, sessionId, encryptedExamJson, serverTimeAtSyncMs, elapsedAtSyncMs, serverOffsetMs, deadlineEpochMs, extensionMinutes, examStatus, submissionState, idempotencyKey, nextSequenceNumber, identityConfirmed)
+                VALUES (1, '{}', 'S1', 'Sara', 'ENC:tok', 'exam_1', 'sess_1', 'ENC:exam', 1000, 500, 0, 9000, 0, 'ACTIVE', 'NONE', NULL, 6, 1)
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(dbName, 5, true, ExamDatabase.MIGRATION_4_5)
+        migrated.query("SELECT questionId, saveState, terminalStatus FROM local_answers").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("q_4", c.getString(0))
+            assertEquals("REJECTED", c.getString(1))
+            assertEquals("LATE_REJECTED", c.getString(2))
+        }
+        migrated.query("SELECT studentId, lastShownMessageSeq FROM active_session").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("S1", c.getString(0))
+            assertEquals(0L, c.getLong(1))
+        }
+        migrated.execSQL("INSERT INTO flagged_questions (questionId, flagged) VALUES ('q_4', 1)")
+        migrated.execSQL(
+            """
+            INSERT INTO help_requests (id, requestId, kind, status, createdAtMs, resolvedAtMs, cooldownUntilMs)
+            VALUES (1, 'req-1', 'NEED_HELP', 'OPEN', 5100, NULL, 0)
+            """.trimIndent()
+        )
+        migrated.execSQL(
+            """
+            INSERT INTO teacher_messages (messageSeq, text, severity, sentAtMs, bannerDismissed)
+            VALUES (1, 'Stay focused', 'INFO', 5200, 0)
+            """.trimIndent()
+        )
+        migrated.close()
+    }
+
+    @Test
+    fun `migrate 1 to 5 full chain opens cleanly with ExamDatabase DAO`() = runBlocking {
+        val dbName = "migration_1_5_full.db"
         helper.createDatabase(dbName, 1).apply {
             execSQL(
                 """
@@ -167,6 +216,10 @@ class ExamDatabaseMigrationTest {
 
             val queued = db.examDao().getUnacknowledgedEvents()
             assertEquals(listOf("ev_7"), queued.map { it.eventId })
+
+            // Verify Tier 1 v5 DAO tables work on the migrated database
+            db.examDao().upsertQuestionFlag(com.example.core.data.QuestionFlagEntity("q_1", true))
+            assertTrue(db.examDao().getQuestionFlag("q_1")?.flagged == true)
         } finally {
             db.close()
             context.deleteDatabase(dbName)
