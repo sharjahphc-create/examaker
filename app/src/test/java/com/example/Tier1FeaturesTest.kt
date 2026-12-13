@@ -390,7 +390,7 @@ class Tier1FeaturesTest {
                 sentAtMs = fakeNowMs,
             )
         )
-        assertEquals(1L, dao.getActiveSession()?.lastShownMessageSeq)
+        assertEquals(1L, dao.getSession()?.lastShownMessageSeq)
         val savedMessages = repo.teacherMessagesFlow.first()
         assertEquals(listOf(htmlText), savedMessages.map { it.text })
 
@@ -450,7 +450,7 @@ class Tier1FeaturesTest {
 
         val failed = repo.syncTeacherMessagesIfNeeded()
         assertTrue(failed.isFailure)
-        assertEquals(0L, dao.getActiveSession()?.lastShownMessageSeq)
+        assertEquals(0L, dao.getSession()?.lastShownMessageSeq)
         assertTrue(repo.teacherMessagesFlow.first().isEmpty())
 
         // Recover when network/server succeeds
@@ -459,7 +459,7 @@ class Tier1FeaturesTest {
         val recovered = repo.teacherMessagesFlow.first()
         assertEquals(1, recovered.size)
         assertEquals("Urgent update", recovered.first().text)
-        assertEquals(1L, dao.getActiveSession()?.lastShownMessageSeq)
+        assertEquals(1L, dao.getSession()?.lastShownMessageSeq)
     }
 
     @Test
