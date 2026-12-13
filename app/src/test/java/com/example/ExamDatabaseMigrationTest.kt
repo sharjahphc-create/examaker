@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
  * schema version fails CLOSED without silently wiping existing student data.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExamDatabaseMigrationTest {
 
     @get:Rule

@@ -28,7 +28,7 @@ import org.robolectric.annotation.Config
  * jars inside offline sandboxes.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExamDatabaseRobolectricTest {
 
     private lateinit var db: ExamDatabase
