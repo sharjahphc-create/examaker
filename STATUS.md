@@ -8,7 +8,7 @@
 ## 1. Build & CI Status
 - **Student client (Part A) APK (`minSdk 24`, `targetSdk 36`):** Debug APK builds cleanly (`./gradlew :app:assembleDebug` and `compile_applet` — **PASSED**).
 - **Local JVM + Robolectric Unit & UI Tests:** `./gradlew :app:testDebugUnitTest` (**PASSED** across all test suites, 0 failures, 0 errors, 0 skipped), covering Room v5 migration, `MigrationTestHelper`, `Tier1FeaturesTest` (Review screen counts, TalkBack semantics, question flagging persistence, idempotent help requests with 429 cooldown & offline queueing, teacher message pagination/deduplication/plain-text security), and Ed25519 cryptography.
-- **GitHub Actions CI (`.github/workflows/build.yml`):** Workflow prepared, awaiting a green GitHub run (includes OpenAPI contract drift check against server).
+- **GitHub Actions CI (`.github/workflows/build.yml`):** Workflow prepared, awaiting a green GitHub run.
 - **Live Server & Device Tests:** Tested via local `FakeExamServer` test harness; pending physical-device verification.
 
 ---
@@ -43,7 +43,7 @@
 - **Unit & Robolectric Test Run (`./gradlew :app:testDebugUnitTest`):** **PASSED** (all test suites, including `Tier1FeaturesTest` and `ExamDatabaseMigrationTest`).
 
 ### Implemented Only — NOT Yet CI / Live-Server Tested
-- GitHub Actions CI green run.
+- GitHub Actions CI green run (awaiting a green GitHub run).
 - End-to-end HTTPS REST + WSS against a live Windows/Android exam host.
 
 ---
