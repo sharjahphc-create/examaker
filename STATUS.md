@@ -1,12 +1,13 @@
 # ExamMaker Student — Tier 1 & Alignment Status
 
-**Last Updated:** 2026-12-12
+**Last Updated:** 2026-12-13
 **Scope:** Part A (Student Client) — OpenAPI contract `0.3.0-draft` (`api/openapi.yaml`), Tier 1 features (Review Answers screen & local flagging, Ask Teacher for Help, Teacher Messages broadcast & live WSS/REST sync, Room migration `v4 -> v5` with committed `5.json` schema and non-destructive DAO support).
 
 ---
 
 ## 1. Build & CI Status
 - **Student client (Part A) APK (`minSdk 24`, `targetSdk 36`):** Debug APK builds cleanly (`compile_applet` — **PASSED**).
+- **OpenAPI Contract (`api/openapi.yaml`):** Replaced verbatim with the attached `0.3.0-draft` spec (`36,571` bytes) to match `Examaker-Server/main/api/openapi.yaml`.
 - **Room Schema Export (`5.json`):** Successfully generated `app/schemas/com.example.core.data.ExamDatabase/5.json` directly from the real Room entities via `./gradlew :app:compileDebugKotlin --rerun-tasks` (identityHash `94991016bdd322a4cd7adc41150050a6`). Confirmed neither `/.gitignore` nor `/app/.gitignore` excludes `app/schemas`.
 - **Local JVM + Robolectric Unit & UI Tests:** `./gradlew :app:testDebugUnitTest` (**PASSED** across all 62 tests, 0 failures, 0 errors, 0 skipped), including `ExamDatabaseMigrationTest` (`1->2`, `2->3`, `3->4`, `4->5`, `1->5`, and fail-closed unknown version).
 - **GitHub Actions CI (`.github/workflows/build.yml`):** workflow updated, awaiting a green GitHub run.
@@ -16,7 +17,8 @@
 
 ## 2. Completed (Implemented & Tested)
 
-### Room Schema Export & CI Hardening (Latest Update)
+### Contract Parity, Room Schema Export & CI Hardening (Latest Update)
+- **Synced `api/openapi.yaml` to `0.3.0-draft`:** Replaced the repo's `0.2.0-draft` copy verbatim with the attached `0.3.0-draft` student contract so Step 7 (`Check OpenAPI contract parity with server`) matches `Examaker-Server/main/api/openapi.yaml`.
 - **Generated `app/schemas/com.example.core.data.ExamDatabase/5.json`:** Deleted any prior copy and regenerated `5.json` via Room/KSP (`./gradlew :app:compileDebugKotlin --rerun-tasks`) from the actual entity classes so `MigrationTestHelper` validates `MIGRATION_4_5` against the real v5 schema.
 - **Verified `.gitignore`:** Confirmed neither root `.gitignore` nor `app/.gitignore` ignores `app/schemas`.
 - **Updated `.github/workflows/build.yml`:** Replaced the single `"Run unit and Robolectric tests"` step with four ordered steps while keeping all other steps unchanged:
