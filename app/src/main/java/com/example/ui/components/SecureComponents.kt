@@ -198,6 +198,7 @@ fun ErrorBannerCard(
     error: ClientError,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onRescanQr: (() -> Unit)? = null,
 ) {
     Card(
         modifier = modifier
@@ -237,7 +238,19 @@ fun ErrorBannerCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (error.isTlsRescanRequired && onRescanQr != null) {
+                    OutlinedButton(
+                        onClick = onRescanQr,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("error_rescan_qr_button"),
+                    ) {
+                        Text(stringResource(R.string.action_rescan_qr))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 TextButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("error_dismiss_button"),

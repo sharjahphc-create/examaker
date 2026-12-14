@@ -138,6 +138,7 @@ fun ExamScreen(
     onAcknowledgeNotice: () -> Unit,
     onDismissNotice: () -> Unit,
     onDismissError: () -> Unit,
+    onRescanQr: (() -> Unit)? = null,
 ) {
     val exam = state.exam ?: return
     val currentQuestion = exam.questions.getOrNull(state.currentQuestionIndex) ?: return
@@ -344,6 +345,19 @@ fun ExamScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (state.submissionPendingSupportCode == "ERR-TLS-02" && onRescanQr != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismissPendingDialog()
+                                onRescanQr()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pending_rescan_qr_button"),
+                        ) {
+                            Text(stringResource(R.string.action_rescan_qr))
+                        }
                     }
                 }
             },
@@ -681,7 +695,11 @@ fun ExamScreen(
                 }
 
                 state.error?.let { err ->
-                    ErrorBannerCard(error = err, onDismiss = onDismissError)
+                    ErrorBannerCard(
+                        error = err,
+                        onDismiss = onDismissError,
+                        onRescanQr = onRescanQr,
+                    )
                 }
 
                 if (!exam.instructions.isNullOrBlank()) {

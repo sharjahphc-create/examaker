@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.ExamRoute
 import com.example.ui.ExamViewModel
+import com.example.ui.components.QrScannerDialog
 import com.example.ui.components.SimulatorControlsDialog
 import com.example.ui.screens.ConfirmIdentityScreen
 import com.example.ui.screens.DatabaseRecoveryScreen
@@ -38,6 +39,7 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val simConfig by viewModel.serverConfig.collectAsStateWithLifecycle()
             var showSimulatorDialog by remember { mutableStateOf(false) }
+            var showRescanQrDialog by remember { mutableStateOf(false) }
 
             // Re-apply and verify FLAG_SECURE BEFORE rendering any sensitive screen
             val protectionVerified = applyFlagSecureIfNeeded(uiState.requiresScreenProtection)
@@ -46,6 +48,18 @@ class MainActivity : ComponentActivity() {
             }
 
             ExamMakerTheme {
+                if (showRescanQrDialog) {
+                    QrScannerDialog(
+                        showDemoButton = uiState.useSimulator,
+                        onQrDetected = { raw ->
+                            showRescanQrDialog = false
+                            viewModel.rescanQrForCertificateRotation(raw)
+                        },
+                        onDismiss = { showRescanQrDialog = false },
+                        secureWindow = uiState.requiresScreenProtection,
+                    )
+                }
+
                 if (showSimulatorDialog) {
                     SimulatorControlsDialog(
                         config = simConfig,
@@ -95,6 +109,7 @@ class MainActivity : ComponentActivity() {
                             onInputsChanged = viewModel::updateLoginInputs,
                             onSubmitLogin = viewModel::submitLogin,
                             onDismissError = viewModel::dismissError,
+                            onRescanQr = { showRescanQrDialog = true },
                         )
                     }
 
@@ -107,6 +122,7 @@ class MainActivity : ComponentActivity() {
                                 onConfirmYes = { viewModel.confirmIdentity(true) },
                                 onNotMe = { viewModel.confirmIdentity(false) },
                                 onDismissError = viewModel::dismissError,
+                                onRescanQr = { showRescanQrDialog = true },
                             )
                         }
                     }
@@ -136,6 +152,7 @@ class MainActivity : ComponentActivity() {
                             onAcknowledgeNotice = viewModel::acknowledgeNotice,
                             onDismissNotice = viewModel::dismissNoticeDialog,
                             onDismissError = viewModel::dismissError,
+                            onRescanQr = { showRescanQrDialog = true },
                         )
                     }
 
@@ -148,6 +165,8 @@ class MainActivity : ComponentActivity() {
                             onDismissSubmitConfirm = viewModel::dismissSubmitConfirmDialog,
                             onConfirmSubmitExam = { viewModel.submitExam(false) },
                             onDismissPendingDialog = viewModel::dismissSubmissionPendingDialog,
+                            onDismissError = viewModel::dismissError,
+                            onRescanQr = { showRescanQrDialog = true },
                         )
                     }
 

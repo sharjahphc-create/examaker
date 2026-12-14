@@ -34,8 +34,10 @@ import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
 import com.example.core.model.TeacherMessage
 import com.example.core.model.TeacherMessageSeverity
+import com.example.core.model.TlsCertificateValidationException
 import com.example.core.security.ReceiptSignatureVerifier
 import com.example.core.security.SafeLogger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -44,15 +46,19 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.TlsVersion
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
-import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
@@ -66,6 +72,7 @@ import kotlin.random.Random
 class HttpExamServerApi(
     private val pinVerifier: SpkiCertificatePinVerifier = SpkiCertificatePinVerifier(),
     private val appVersion: String = "1.0",
+    private val clientCustomizer: (OkHttpClient.Builder) -> OkHttpClient.Builder = { it },
 ) : ExamServerApi {
 
     companion object {
@@ -73,6 +80,10 @@ class HttpExamServerApi(
         const val MIN_SERVER_API_VERSION = 1
         private const val MAX_BATCH_EVENTS = 50
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val ALLOWED_ASSET_MIME_TYPES = setOf("image/png", "image/jpeg", "image/webp")
+        private val STRICT_TLS_SPEC = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+            .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
+            .build()
     }
 
     @Volatile
@@ -117,6 +128,10 @@ class HttpExamServerApi(
     @Volatile
     private var questionTypesById: Map<String, QuestionType> = emptyMap()
 
+    private val liveSocketLock = Any()
+    private var activeLiveWebSocket: WebSocket? = null
+    private var activeLiveGeneration: Long = 0L
+
     fun configureRestoredSession(
         endpoint: ExamServerEndpoint,
         studentId: String,
@@ -139,6 +154,18 @@ class HttpExamServerApi(
         questionTypesById = exam.questions.associate { it.id to it.type }
     }
 
+    fun updateActiveEndpoint(endpoint: ExamServerEndpoint) {
+        activeEndpoint = endpoint
+        activeClient = buildClient(endpoint) {}
+        if (!endpoint.receiptPublicKeyBase64Url.isNullOrBlank()) {
+            activeReceiptPublicKey = endpoint.receiptPublicKeyBase64Url
+        }
+        val fp = endpoint.certFingerprint
+        if (!fp.isNullOrBlank()) {
+            activeVerificationCode = VerificationCodeGenerator.compute(endpoint.joinCode, fp)
+        }
+    }
+
     fun updateSequenceAndAnswerSummary(latestSeq: Long, answeredCount: Int) {
         lastKnownSeq = latestSeq
         activeAnsweredCount = answeredCount
@@ -149,14 +176,16 @@ class HttpExamServerApi(
         onPresentedFingerprint: (String) -> Unit,
     ): OkHttpClient {
         val tls = pinVerifier.buildTlsConfig(endpoint, onPresentedFingerprint)
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
             .hostnameVerifier(tls.hostnameVerifier)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectionSpecs(listOf(STRICT_TLS_SPEC))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            // Tolerate server's 30s write timeout / 15s read timeout on slow classroom Wi-Fi
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .pingInterval(15, TimeUnit.SECONDS)
-            .build()
+        return clientCustomizer(builder).build()
     }
 
     private fun baseHttpsUrl(endpoint: ExamServerEndpoint): String =
@@ -168,6 +197,55 @@ class HttpExamServerApi(
         val client = activeClient ?: buildClient(endpoint) {}.also { activeClient = it }
         return client to endpoint
     }
+
+    private fun parseRetryAfterMs(response: Response, err: ApiErrorDto? = null): Long? {
+        val fromBody = err?.retryAfterMs?.takeIf { it > 0L }
+        if (fromBody != null) return fromBody
+        val rawHeader = response.header("Retry-After")?.trim().orEmpty()
+        if (rawHeader.isEmpty()) return null
+        rawHeader.toLongOrNull()?.let { seconds ->
+            val ms = seconds.coerceAtLeast(0L) * 1000L
+            return if (ms == 0L && response.code == 429) 1000L else ms
+        }
+        val parsedDateMs = runCatching {
+            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+            fmt.parse(rawHeader)?.time
+        }.getOrNull() ?: return null
+        return (parsedDateMs - System.currentTimeMillis()).coerceAtLeast(1000L)
+    }
+
+    private fun buildApiHttpException(
+        response: Response,
+        body: String,
+        defaultCodePrefix: String,
+        defaultMessage: String,
+    ): ApiHttpException {
+        val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+        val retryAfterMs = if (response.code == 429 || err?.retryAfterMs != null) {
+            parseRetryAfterMs(response, err)
+        } else {
+            null
+        }
+        val fallbackCode = if (response.code == 429) "RATE_LIMITED" else "$defaultCodePrefix-${response.code}"
+        return ApiHttpException(
+            httpCode = response.code,
+            errorCode = err?.code ?: fallbackCode,
+            serverMessage = err?.message ?: defaultMessage,
+            retryable = (response.code == 429) || (err?.retryable ?: (response.code >= 500)),
+            retryAfterMs = retryAfterMs,
+        )
+    }
+
+    private fun mapIoException(e: IOException): IOException =
+        if (e.isTlsCertificateError()) {
+            TlsCertificateValidationException(
+                supportCode = "ERR-TLS-02",
+                message = e.message ?: "TLS certificate verification failed",
+                cause = e,
+            )
+        } else {
+            e
+        }
 
     override suspend fun connectAndCheckVersion(
         endpoint: ExamServerEndpoint,
@@ -185,8 +263,7 @@ class HttpExamServerApi(
                 val body = response.body?.string().orEmpty()
                 if (response.code == 429) {
                     val err = JsonSerialization.fromJson<ApiErrorDto>(body)
-                    val retryMs = err?.retryAfterMs
-                        ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
+                    val retryMs = parseRetryAfterMs(response, err)
                     return@withContext ServerConnectionResult.RateLimited("ERR-RATE-429", retryMs)
                 }
                 if (!response.isSuccessful) {
@@ -215,7 +292,6 @@ class HttpExamServerApi(
                     ""
                 }
 
-                // Pin future calls on this session to the verified/captured SPKI fingerprint
                 val pinnedEndpoint = if (endpoint.certFingerprint == null && presentedFp.isNotBlank()) {
                     endpoint.copy(certFingerprint = presentedFp)
                 } else {
@@ -238,12 +314,14 @@ class HttpExamServerApi(
                     capturedSpkiFingerprintHex = presentedFp.takeIf { it.isNotBlank() },
                 )
             }
-        } catch (e: CertificatePinMismatchException) {
-            SafeLogger.warn("TLS SPKI mismatch during hello: ${e.message}")
-            ServerConnectionResult.CertificateMismatch("ERR-TLS-02")
         } catch (e: IOException) {
-            SafeLogger.warn("Network failure during /v1/hello: ${e.javaClass.simpleName}")
-            ServerConnectionResult.NetworkError("ERR-NET-01", e.message ?: "Server unreachable")
+            if (e.isTlsCertificateError()) {
+                SafeLogger.warn("TLS verification failed during /v1/hello: ${e.javaClass.simpleName}")
+                ServerConnectionResult.CertificateMismatch("ERR-TLS-02")
+            } else {
+                SafeLogger.warn("Network failure during /v1/hello: ${e.javaClass.simpleName}")
+                ServerConnectionResult.NetworkError("ERR-NET-01", e.message ?: "Server unreachable")
+            }
         }
     }
 
@@ -317,30 +395,29 @@ class HttpExamServerApi(
                     }
                     409 -> StudentLoginResult.SessionExists("ERR-AUTH-CONFLICT")
                     426 -> StudentLoginResult.VersionIncompatible("ERR-VER-03")
-                    429 -> {
-                        val retryMs = err?.retryAfterMs
-                            ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
-                        StudentLoginResult.RateLimited("ERR-RATE-429", retryMs)
-                    }
+                    429 -> StudentLoginResult.RateLimited("ERR-RATE-429", parseRetryAfterMs(response, err))
                     else -> StudentLoginResult.NetworkError("ERR-NET-${response.code}", err?.message.orEmpty())
                 }
             }
-        } catch (e: CertificatePinMismatchException) {
-            SafeLogger.warn("TLS SPKI mismatch during login")
-            StudentLoginResult.NetworkError("ERR-TLS-02", "Certificate mismatch")
         } catch (e: IOException) {
-            SafeLogger.warn("Network failure during /v1/login: ${e.javaClass.simpleName}")
-            StudentLoginResult.NetworkError("ERR-NET-04", e.message ?: "Server unreachable")
+            if (e.isTlsCertificateError()) {
+                SafeLogger.warn("TLS verification failed during /v1/login: ${e.javaClass.simpleName}")
+                StudentLoginResult.CertificateMismatch("ERR-TLS-02")
+            } else {
+                SafeLogger.warn("Network failure during /v1/login: ${e.javaClass.simpleName}")
+                StudentLoginResult.NetworkError("ERR-NET-04", e.message ?: "Server unreachable")
+            }
         }
     }
 
     override suspend fun confirmIdentity(sessionToken: String, confirmed: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse { return@withContext false }
+            val bearer = ClientInputValidator.buildBearerAuthorizationHeader(sessionToken)
             val path = if (confirmed) "/v1/session/confirm" else "/v1/session/not-me"
             val request = Request.Builder()
                 .url("${baseHttpsUrl(endpoint)}$path")
-                .header("Authorization", "Bearer $sessionToken")
+                .header("Authorization", bearer)
                 .post("{}".toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
@@ -352,6 +429,14 @@ class HttpExamServerApi(
                     }
                     if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(body)?.code == "FORBIDDEN") {
                         throw SessionForbiddenException()
+                    }
+                    if (response.code == 429) {
+                        throw buildApiHttpException(
+                            response = response,
+                            body = body,
+                            defaultCodePrefix = "ERR-RATE",
+                            defaultMessage = "Too many requests",
+                        )
                     }
                     if (!response.isSuccessful) return@withContext false
                     if (confirmed) {
@@ -367,7 +452,12 @@ class HttpExamServerApi(
                 throw e
             } catch (e: SessionForbiddenException) {
                 throw e
+            } catch (e: ApiHttpException) {
+                throw e
             } catch (e: IOException) {
+                if (e.isTlsCertificateError()) {
+                    throw mapIoException(e)
+                }
                 false
             }
         }
@@ -376,14 +466,15 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
 
-        // Fetch session state if we don't have a fresh one from /v1/session/confirm
-        val sessionState = latestSessionState ?: fetchSessionStateRaw(client, endpoint, sessionToken)
+        val sessionState = latestSessionState ?: fetchSessionStateRaw(client, endpoint, bearer)
             .getOrElse { return@withContext Result.failure(it) }
 
         val request = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/exam")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearer)
             .get()
             .build()
 
@@ -398,15 +489,12 @@ class HttpExamServerApi(
                     if (response.code == 403 && err?.code == "FORBIDDEN") {
                         return@withContext Result.failure(SessionForbiddenException())
                     }
-                    val retryMs = err?.retryAfterMs
-                        ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
                     return@withContext Result.failure(
-                        ApiHttpException(
-                            httpCode = response.code,
-                            errorCode = err?.code ?: "ERR-EXAM-${response.code}",
-                            serverMessage = err?.message ?: "Exam is not currently available.",
-                            retryable = err?.retryable ?: (response.code >= 500),
-                            retryAfterMs = retryMs,
+                        buildApiHttpException(
+                            response = response,
+                            body = body,
+                            defaultCodePrefix = "ERR-EXAM",
+                            defaultMessage = "Exam is not currently available.",
                         )
                     )
                 }
@@ -456,7 +544,7 @@ class HttpExamServerApi(
                 )
             }
         } catch (e: IOException) {
-            Result.failure(e)
+            Result.failure(mapIoException(e))
         }
     }
 
@@ -465,6 +553,8 @@ class HttpExamServerApi(
             val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
                 return@withContext Result.failure(it)
             }
+            val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+                .getOrElse { return@withContext Result.failure(it) }
 
             val reqJson = JsonSerialization.toJson(
                 HeartbeatRequestDto(
@@ -474,7 +564,7 @@ class HttpExamServerApi(
             )
             val request = Request.Builder()
                 .url("${baseHttpsUrl(endpoint)}/v1/heartbeat")
-                .header("Authorization", "Bearer $sessionToken")
+                .header("Authorization", bearer)
                 .post(reqJson.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
@@ -484,11 +574,19 @@ class HttpExamServerApi(
                     if (response.code == 401) {
                         return@withContext Result.failure(SessionExpiredException())
                     }
-                    if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(body)?.code == "FORBIDDEN") {
-                        return@withContext Result.failure(SessionForbiddenException())
-                    }
                     if (!response.isSuccessful) {
-                        return@withContext Result.failure(IOException("HTTP ${response.code}"))
+                        val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                        if (response.code == 403 && err?.code == "FORBIDDEN") {
+                            return@withContext Result.failure(SessionForbiddenException())
+                        }
+                        return@withContext Result.failure(
+                            buildApiHttpException(
+                                response = response,
+                                body = body,
+                                defaultCodePrefix = "ERR-HB",
+                                defaultMessage = "HTTP ${response.code}",
+                            )
+                        )
                     }
                     val dto = JsonSerialization.fromJson<HeartbeatResponseDto>(body)
                         ?: return@withContext Result.failure(IOException("Invalid heartbeat JSON"))
@@ -507,7 +605,7 @@ class HttpExamServerApi(
                     )
                 }
             } catch (e: IOException) {
-                Result.failure(e)
+                Result.failure(mapIoException(e))
             }
         }
 
@@ -532,6 +630,8 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
 
         val allAcks = mutableListOf<AnswerAck>()
         var highestConsumedSeq = lastKnownSeq
@@ -539,23 +639,38 @@ class HttpExamServerApi(
         val eventLookup = events.associateBy { it.eventId }
 
         for (chunk in events.chunked(MAX_BATCH_EVENTS)) {
-            val dtoEvents = chunk.map { event ->
-                val payloadMap = toOpenApiPayloadMap(event)
-                AnswerEventDto(
-                    eventId = event.eventId,
-                    examId = event.examId,
-                    sessionId = event.sessionId,
-                    questionId = event.questionId,
-                    sequenceNumber = event.sequenceNumber,
-                    clientTimestampMs = event.clientTimestampMs,
-                    schemaVersion = event.schemaVersion,
-                    payload = payloadMap,
-                )
-            }
+            val dtoEvents = runCatching {
+                chunk.map { event ->
+                    val payloadMap = toOpenApiPayloadMap(event)
+                    AnswerEventDto(
+                        eventId = ClientInputValidator.requireValidClientId(event.eventId, "eventId"),
+                        examId = ClientInputValidator.requireValidClientId(
+                            event.examId,
+                            "examId",
+                            ClientInputValidator.MAX_RESOURCE_ID_LENGTH,
+                        ),
+                        sessionId = ClientInputValidator.requireValidClientId(
+                            event.sessionId,
+                            "sessionId",
+                            ClientInputValidator.MAX_RESOURCE_ID_LENGTH,
+                        ),
+                        questionId = ClientInputValidator.requireValidClientId(
+                            event.questionId,
+                            "questionId",
+                            ClientInputValidator.MAX_RESOURCE_ID_LENGTH,
+                        ),
+                        sequenceNumber = event.sequenceNumber,
+                        clientTimestampMs = event.clientTimestampMs,
+                        schemaVersion = event.schemaVersion,
+                        payload = payloadMap,
+                    )
+                }
+            }.getOrElse { return@withContext Result.failure(it) }
+
             val bodyJson = JsonSerialization.toJson(AnswerBatchRequestDto(dtoEvents))
             val request = Request.Builder()
                 .url("${baseHttpsUrl(endpoint)}/v1/answers")
-                .header("Authorization", "Bearer $sessionToken")
+                .header("Authorization", bearer)
                 .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
@@ -570,15 +685,12 @@ class HttpExamServerApi(
                         if (response.code == 403 && err?.code == "FORBIDDEN") {
                             return@withContext Result.failure(SessionForbiddenException())
                         }
-                        val retryMs = err?.retryAfterMs
-                            ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
                         return@withContext Result.failure(
-                            ApiHttpException(
-                                httpCode = response.code,
-                                errorCode = err?.code ?: "ERR-HTTP-${response.code}",
-                                serverMessage = err?.message ?: "HTTP ${response.code}",
-                                retryable = err?.retryable ?: (response.code == 429 || response.code >= 500),
-                                retryAfterMs = retryMs,
+                            buildApiHttpException(
+                                response = response,
+                                body = respBody,
+                                defaultCodePrefix = "ERR-HTTP",
+                                defaultMessage = "HTTP ${response.code}",
                             )
                         )
                     }
@@ -612,7 +724,7 @@ class HttpExamServerApi(
                     }
                 }
             } catch (e: IOException) {
-                return@withContext Result.failure(e)
+                return@withContext Result.failure(mapIoException(e))
             }
         }
         Result.success(
@@ -631,7 +743,10 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
-        fetchSessionStateRaw(client, endpoint, sessionToken).map { dto ->
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
+
+        fetchSessionStateRaw(client, endpoint, bearer).map { dto ->
             this@HttpExamServerApi.lastKnownSeq = dto.lastAcceptedSequence
             val deadline = dto.studentDeadlineMs ?: activeDeadlineMs
             activeDeadlineMs = deadline
@@ -663,15 +778,30 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext SubmissionResult.PendingConnection("ERR-SUB-CLIENT")
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse {
+                return@withContext SubmissionResult.ServerRejected(
+                    supportCode = "ERR-AUTH-EXPIRED",
+                    message = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
+                )
+            }
+        val validKey = runCatching {
+            ClientInputValidator.requireValidClientId(request.idempotencyKey, "idempotencyKey")
+        }.getOrElse {
+            return@withContext SubmissionResult.ServerRejected(
+                supportCode = "ERR-SUB-INVALID",
+                message = "Invalid submission idempotency key.",
+            )
+        }
         val bodyJson = JsonSerialization.toJson(
             SubmissionRequestDto(
                 sessionId = request.sessionId,
-                idempotencyKey = request.idempotencyKey,
+                idempotencyKey = validKey,
             )
         )
         val httpReq = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/submission")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearer)
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -692,9 +822,16 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext SubmissionResult.PendingConnection("ERR-SUB-CLIENT")
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse {
+                return@withContext SubmissionResult.ServerRejected(
+                    supportCode = "ERR-AUTH-EXPIRED",
+                    message = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
+                )
+            }
         val httpReq = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/submission")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearer)
             .get()
             .build()
 
@@ -725,6 +862,14 @@ class HttpExamServerApi(
                         message = "Your session expired or was reset by your teacher. Sign in again with your PIN.",
                     )
                 }
+                if (response.code == 429) {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    val retryMs = parseRetryAfterMs(response, err)
+                    return SubmissionResult.PendingConnection(
+                        supportCode = "ERR-RATE-429",
+                        retryAfterMs = retryMs,
+                    )
+                }
                 if (!response.isSuccessful) {
                     val err = JsonSerialization.fromJson<ApiErrorDto>(body)
                     if (response.code == 403 && err?.code == "FORBIDDEN") {
@@ -750,7 +895,11 @@ class HttpExamServerApi(
                 mapSubmissionResultDto(dto, endpoint)
             }
         } catch (e: IOException) {
-            SubmissionResult.PendingConnection("ERR-SUB-10")
+            if (e.isTlsCertificateError()) {
+                SubmissionResult.PendingConnection("ERR-TLS-02")
+            } else {
+                SubmissionResult.PendingConnection("ERR-SUB-10")
+            }
         }
     }
 
@@ -830,22 +979,25 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
+
         for (chunk in events.chunked(MAX_BATCH_EVENTS)) {
-            val bodyJson = JsonSerialization.toJson(
-                LifecycleBatchRequestDto(
-                    events = chunk.map { event ->
-                        LifecycleEventDto(
-                            eventId = event.eventId,
-                            type = event.type.name,
-                            clientTimestampMs = event.clientTimestampMs,
-                            durationMs = event.durationMs,
-                        )
-                    }
-                )
-            )
+            val dtoEvents = runCatching {
+                chunk.map { event ->
+                    LifecycleEventDto(
+                        eventId = ClientInputValidator.requireValidClientId(event.eventId, "eventId"),
+                        type = event.type.name,
+                        clientTimestampMs = event.clientTimestampMs,
+                        durationMs = event.durationMs,
+                    )
+                }
+            }.getOrElse { return@withContext Result.failure(it) }
+
+            val bodyJson = JsonSerialization.toJson(LifecycleBatchRequestDto(events = dtoEvents))
             val request = Request.Builder()
                 .url("${baseHttpsUrl(endpoint)}/v1/lifecycle-events")
-                .header("Authorization", "Bearer $sessionToken")
+                .header("Authorization", bearer)
                 .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
@@ -855,15 +1007,23 @@ class HttpExamServerApi(
                     if (response.code == 401) {
                         return@withContext Result.failure(SessionExpiredException())
                     }
-                    if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(respBody)?.code == "FORBIDDEN") {
-                        return@withContext Result.failure(SessionForbiddenException())
-                    }
                     if (!response.isSuccessful) {
-                        return@withContext Result.failure(IOException("HTTP ${response.code}"))
+                        val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
+                        if (response.code == 403 && err?.code == "FORBIDDEN") {
+                            return@withContext Result.failure(SessionForbiddenException())
+                        }
+                        return@withContext Result.failure(
+                            buildApiHttpException(
+                                response = response,
+                                body = respBody,
+                                defaultCodePrefix = "ERR-LIFECYCLE",
+                                defaultMessage = "HTTP ${response.code}",
+                            )
+                        )
                     }
                 }
             } catch (e: IOException) {
-                return@withContext Result.failure(e)
+                return@withContext Result.failure(mapIoException(e))
             }
         }
         Result.success(Unit)
@@ -877,15 +1037,22 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext HelpRequestSubmitResult.NetworkUnavailable
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext HelpRequestSubmitResult.Unauthorized }
+        val validRequestId = runCatching {
+            ClientInputValidator.requireValidClientId(requestId, "requestId")
+        }.getOrElse {
+            return@withContext HelpRequestSubmitResult.Rejected("Invalid requestId")
+        }
         val bodyJson = JsonSerialization.toJson(
             HelpRequestCreateDto(
-                requestId = requestId,
+                requestId = validRequestId,
                 kind = kind.name,
             )
         )
         val request = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/help-request")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearer)
             .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -897,8 +1064,7 @@ class HttpExamServerApi(
                 }
                 if (response.code == 429) {
                     val err = JsonSerialization.fromJson<ApiErrorDto>(respBody)
-                    val retryMs = err?.retryAfterMs
-                        ?: response.header("Retry-After")?.toLongOrNull()?.times(1000L)
+                    val retryMs = parseRetryAfterMs(response, err)
                     return@withContext HelpRequestSubmitResult.RateLimited(retryMs)
                 }
                 if (!response.isSuccessful) {
@@ -915,7 +1081,11 @@ class HttpExamServerApi(
                 HelpRequestSubmitResult.ActiveOrResolved(mapHelpRequestStatusDto(dto))
             }
         } catch (e: IOException) {
-            HelpRequestSubmitResult.NetworkUnavailable
+            if (e.isTlsCertificateError()) {
+                HelpRequestSubmitResult.TlsError
+            } else {
+                HelpRequestSubmitResult.NetworkUnavailable
+            }
         }
     }
 
@@ -925,9 +1095,12 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
+
         val request = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/help-request")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearer)
             .get()
             .build()
 
@@ -943,11 +1116,11 @@ class HttpExamServerApi(
                             Result.failure(SessionForbiddenException())
                         } else {
                             Result.failure(
-                                ApiHttpException(
-                                    httpCode = response.code,
-                                    errorCode = err?.code ?: "ERR-HELP-${response.code}",
-                                    serverMessage = err?.message ?: "HTTP ${response.code}",
-                                    retryable = err?.retryable ?: (response.code >= 500),
+                                buildApiHttpException(
+                                    response = response,
+                                    body = respBody,
+                                    defaultCodePrefix = "ERR-HELP",
+                                    defaultMessage = "HTTP ${response.code}",
                                 )
                             )
                         }
@@ -960,7 +1133,7 @@ class HttpExamServerApi(
                 }
             }
         } catch (e: IOException) {
-            Result.failure(e)
+            Result.failure(mapIoException(e))
         }
     }
 
@@ -971,10 +1144,13 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
+
         val safeAfter = afterSeq.coerceAtLeast(0L)
         val request = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/messages?after=$safeAfter")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearer)
             .get()
             .build()
 
@@ -990,11 +1166,11 @@ class HttpExamServerApi(
                         return@withContext Result.failure(SessionForbiddenException())
                     }
                     return@withContext Result.failure(
-                        ApiHttpException(
-                            httpCode = response.code,
-                            errorCode = err?.code ?: "ERR-MSG-${response.code}",
-                            serverMessage = err?.message ?: "HTTP ${response.code}",
-                            retryable = err?.retryable ?: (response.code >= 500),
+                        buildApiHttpException(
+                            response = response,
+                            body = respBody,
+                            defaultCodePrefix = "ERR-MSG",
+                            defaultMessage = "HTTP ${response.code}",
                         )
                     )
                 }
@@ -1024,7 +1200,7 @@ class HttpExamServerApi(
                 )
             }
         } catch (e: IOException) {
-            Result.failure(e)
+            Result.failure(mapIoException(e))
         }
     }
 
@@ -1035,10 +1211,21 @@ class HttpExamServerApi(
         val (client, endpoint) = runCatching { requireClientAndEndpoint() }.getOrElse {
             return@withContext Result.failure(it)
         }
-        val encodedAssetId = URLEncoder.encode(assetId, "UTF-8")
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse { return@withContext Result.failure(it) }
+        val validAssetId = runCatching { ClientInputValidator.requireValidAssetId(assetId) }
+            .getOrElse { return@withContext Result.failure(it) }
+
+        val url = baseHttpsUrl(endpoint).toHttpUrl().newBuilder()
+            .addPathSegment("v1")
+            .addPathSegment("assets")
+            .addPathSegment(validAssetId)
+            .build()
+
         val request = Request.Builder()
-            .url("${baseHttpsUrl(endpoint)}/v1/assets/$encodedAssetId")
-            .header("Authorization", "Bearer $sessionToken")
+            .url(url)
+            .header("Authorization", bearer)
+            .header("Accept", "image/png, image/jpeg, image/webp")
             .get()
             .build()
 
@@ -1047,23 +1234,47 @@ class HttpExamServerApi(
                 if (response.code == 401) {
                     return@withContext Result.failure(SessionExpiredException())
                 }
-                if (response.code == 403) {
+                if (!response.isSuccessful) {
                     val errBody = response.body?.string().orEmpty()
-                    if (JsonSerialization.fromJson<ApiErrorDto>(errBody)?.code == "FORBIDDEN") {
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(errBody)
+                    if (response.code == 403 && err?.code == "FORBIDDEN") {
                         return@withContext Result.failure(SessionForbiddenException())
                     }
-                    return@withContext Result.failure(IOException("HTTP 403"))
+                    return@withContext Result.failure(
+                        buildApiHttpException(
+                            response = response,
+                            body = errBody,
+                            defaultCodePrefix = "ERR-ASSET",
+                            defaultMessage = "Asset request failed (HTTP ${response.code})",
+                        )
+                    )
                 }
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(IOException("HTTP ${response.code}"))
+
+                val rawContentType = response.header("Content-Type")
+                    ?: response.body?.contentType()?.toString()
+                val mimeType = rawContentType?.substringBefore(';')?.trim()?.lowercase()
+                if (mimeType !in ALLOWED_ASSET_MIME_TYPES) {
+                    return@withContext Result.failure(
+                        IOException("Unsupported asset content type: ${mimeType ?: "missing"}")
+                    )
                 }
+
                 val bytes = response.body?.bytes()
+                    ?.takeIf { it.isNotEmpty() }
                     ?: return@withContext Result.failure(IOException("Empty asset body"))
                 Result.success(bytes)
             }
         } catch (e: IOException) {
-            Result.failure(e)
+            Result.failure(mapIoException(e))
         }
+    }
+
+    private sealed interface WsSocketOutcome {
+        data object Stop : WsSocketOutcome
+        data class Retry(
+            val minBackoffFailures: Int = 1,
+            val retryAfterMs: Long? = null,
+        ) : WsSocketOutcome
     }
 
     override fun observeLiveEvents(sessionToken: String): Flow<LiveServerEvent> = callbackFlow {
@@ -1073,67 +1284,175 @@ class HttpExamServerApi(
             close()
             return@callbackFlow
         }
+        val bearer = runCatching { ClientInputValidator.buildBearerAuthorizationHeader(sessionToken) }
+            .getOrElse {
+                close()
+                return@callbackFlow
+            }
 
-        var currentSocket: WebSocket? = null
+        val myGeneration = synchronized(liveSocketLock) {
+            activeLiveGeneration += 1L
+            activeLiveWebSocket?.close(1000, "Replaced")
+            activeLiveWebSocket = null
+            activeLiveGeneration
+        }
+
         val reconnectJob = launch(Dispatchers.IO) {
-            var failures = 0
-            var hasConnectedOnce = false
-            while (isActive) {
-                val request = Request.Builder()
-                    .url("wss://${endpoint.host}:${endpoint.port}/v1/live")
-                    .header("Authorization", "Bearer $sessionToken")
-                    .build()
+            try {
+                var failures = 0
+                var hasConnectedOnce = false
+                while (isActive && isCurrentLiveGeneration(myGeneration)) {
+                    val request = Request.Builder()
+                        .url("wss://${endpoint.host}:${endpoint.port}/v1/live")
+                        .header("Authorization", bearer)
+                        .build()
 
-                val socketClosedSignal = kotlinx.coroutines.CompletableDeferred<Boolean>()
-                currentSocket = client.newWebSocket(
-                    request,
-                    object : WebSocketListener() {
-                        override fun onOpen(webSocket: WebSocket, response: Response) {
-                            failures = 0
-                            if (hasConnectedOnce) {
-                                // Per api/openapi.yaml x-websocket.rules: trigger GET /v1/session/state after reconnect
-                                trySend(LiveServerEvent.Reconnected)
+                    val socketOutcome = CompletableDeferred<WsSocketOutcome>()
+                    val ws = client.newWebSocket(
+                        request,
+                        object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                failures = 0
+                                if (hasConnectedOnce) {
+                                    // Per api/openapi.yaml x-websocket.rules: trigger GET /v1/session/state after reconnect
+                                    trySend(LiveServerEvent.Reconnected)
+                                }
+                                hasConnectedOnce = true
                             }
-                            hasConnectedOnce = true
-                        }
 
-                        override fun onMessage(webSocket: WebSocket, text: String) {
-                            parseLiveMessage(text)?.let { event ->
-                                trySend(event)
+                            override fun onMessage(webSocket: WebSocket, text: String) {
+                                parseLiveMessage(text)?.let { event ->
+                                    trySend(event)
+                                }
                             }
-                        }
 
-                        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                            socketClosedSignal.complete(code == 1008 || code == 4401)
-                        }
-
-                        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                            val code = response?.code
-                            val unauthorized = code == 401 || code == 403
-                            if (code == 403) {
-                                trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.FORBIDDEN))
-                            } else if (code == 401) {
-                                trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.EXPIRED_OR_UNKNOWN))
+                            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                                val safeReplyCode = if (
+                                    code in 1000..4999 &&
+                                    code !in 1004..1006 &&
+                                    code != 1015
+                                ) {
+                                    code
+                                } else {
+                                    1000
+                                }
+                                webSocket.close(safeReplyCode, null)
                             }
-                            socketClosedSignal.complete(unauthorized)
+
+                            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                                clearActiveWebSocketIfSame(webSocket)
+                                when (code) {
+                                    1008, 4401 -> {
+                                        // Evicted duplicate / policy violation: never tight-loop; fall back to REST polling
+                                        trySend(LiveServerEvent.ConnectionDegraded(closeCode = code))
+                                        socketOutcome.complete(WsSocketOutcome.Stop)
+                                    }
+                                    1000 -> {
+                                        socketOutcome.complete(WsSocketOutcome.Stop)
+                                    }
+                                    1013 -> {
+                                        // Global connection cap: exponential backoff + REST polling fallback
+                                        trySend(LiveServerEvent.ConnectionDegraded(closeCode = 1013))
+                                        socketOutcome.complete(WsSocketOutcome.Retry(minBackoffFailures = 2))
+                                    }
+                                    else -> {
+                                        trySend(LiveServerEvent.ConnectionDegraded(closeCode = code))
+                                        socketOutcome.complete(WsSocketOutcome.Retry(minBackoffFailures = 1))
+                                    }
+                                }
+                            }
+
+                            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                                clearActiveWebSocketIfSame(webSocket)
+                                if (t.isTlsCertificateError()) {
+                                    trySend(LiveServerEvent.TlsPinFailed("ERR-TLS-02"))
+                                    socketOutcome.complete(WsSocketOutcome.Stop)
+                                    return
+                                }
+                                val code = response?.code
+                                when (code) {
+                                    403 -> {
+                                        trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.FORBIDDEN))
+                                        socketOutcome.complete(WsSocketOutcome.Stop)
+                                    }
+                                    401 -> {
+                                        trySend(LiveServerEvent.SessionRevoked(SessionRevokeReason.EXPIRED_OR_UNKNOWN))
+                                        socketOutcome.complete(WsSocketOutcome.Stop)
+                                    }
+                                    429, 503 -> {
+                                        val retryMs = parseRetryAfterMs(response)
+                                        trySend(
+                                            LiveServerEvent.ConnectionDegraded(
+                                                retryAfterMs = retryMs,
+                                                closeCode = code,
+                                            )
+                                        )
+                                        socketOutcome.complete(
+                                            WsSocketOutcome.Retry(
+                                                minBackoffFailures = 2,
+                                                retryAfterMs = retryMs,
+                                            )
+                                        )
+                                    }
+                                    else -> {
+                                        trySend(LiveServerEvent.ConnectionDegraded(closeCode = code))
+                                        socketOutcome.complete(WsSocketOutcome.Retry(minBackoffFailures = 1))
+                                    }
+                                }
+                            }
+                        },
+                    )
+
+                    val stillOwner = synchronized(liveSocketLock) {
+                        if (activeLiveGeneration == myGeneration) {
+                            activeLiveWebSocket = ws
+                            true
+                        } else {
+                            false
                         }
-                    },
-                )
+                    }
+                    if (!stillOwner) {
+                        ws.close(1000, "Superseded")
+                        break
+                    }
 
-                val stopReconnecting = socketClosedSignal.await()
-                if (stopReconnecting || !isActive) break
+                    val outcome = socketOutcome.await()
+                    if (outcome is WsSocketOutcome.Stop || !isActive || !isCurrentLiveGeneration(myGeneration)) {
+                        break
+                    }
 
-                failures += 1
-                val base = min(30_000L, 1000L * (1L shl min(failures - 1, 5)))
-                val jitter = Random.nextDouble(-0.20, 0.20)
-                val waitMs = (base * (1.0 + jitter)).roundToLong().coerceIn(800L, 36_000L)
-                delay(waitMs)
+                    val retryOutcome = outcome as WsSocketOutcome.Retry
+                    failures = maxOf(failures + 1, retryOutcome.minBackoffFailures)
+                    val base = min(60_000L, 1000L * (1L shl min(failures - 1, 6)))
+                    val jitter = Random.nextDouble(-0.20, 0.20)
+                    val jitteredMs = (base * (1.0 + jitter)).roundToLong().coerceIn(800L, 72_000L)
+                    val waitMs = maxOf(jitteredMs, retryOutcome.retryAfterMs ?: 0L)
+                    delay(waitMs)
+                }
+            } finally {
+                close()
             }
         }
 
         awaitClose {
             reconnectJob.cancel()
-            currentSocket?.close(1000, "Session ended")
+            synchronized(liveSocketLock) {
+                if (activeLiveGeneration == myGeneration) {
+                    activeLiveWebSocket?.close(1000, "Session ended")
+                    activeLiveWebSocket = null
+                }
+            }
+        }
+    }
+
+    private fun isCurrentLiveGeneration(generation: Long): Boolean =
+        synchronized(liveSocketLock) { activeLiveGeneration == generation }
+
+    private fun clearActiveWebSocketIfSame(socket: WebSocket) {
+        synchronized(liveSocketLock) {
+            if (activeLiveWebSocket === socket) {
+                activeLiveWebSocket = null
+            }
         }
     }
 
@@ -1195,11 +1514,11 @@ class HttpExamServerApi(
     private fun fetchSessionStateRaw(
         client: OkHttpClient,
         endpoint: ExamServerEndpoint,
-        sessionToken: String,
+        bearerHeader: String,
     ): Result<SessionStateDto> {
         val request = Request.Builder()
             .url("${baseHttpsUrl(endpoint)}/v1/session/state")
-            .header("Authorization", "Bearer $sessionToken")
+            .header("Authorization", bearerHeader)
             .get()
             .build()
 
@@ -1209,11 +1528,19 @@ class HttpExamServerApi(
                 if (response.code == 401) {
                     return Result.failure(SessionExpiredException())
                 }
-                if (response.code == 403 && JsonSerialization.fromJson<ApiErrorDto>(body)?.code == "FORBIDDEN") {
-                    return Result.failure(SessionForbiddenException())
-                }
                 if (!response.isSuccessful) {
-                    return Result.failure(IOException("HTTP ${response.code}"))
+                    val err = JsonSerialization.fromJson<ApiErrorDto>(body)
+                    if (response.code == 403 && err?.code == "FORBIDDEN") {
+                        return Result.failure(SessionForbiddenException())
+                    }
+                    return Result.failure(
+                        buildApiHttpException(
+                            response = response,
+                            body = body,
+                            defaultCodePrefix = "ERR-STATE",
+                            defaultMessage = "HTTP ${response.code}",
+                        )
+                    )
                 }
                 val dto = JsonSerialization.fromJson<SessionStateDto>(body)
                     ?: return Result.failure(IOException("Invalid session state JSON"))
@@ -1221,7 +1548,7 @@ class HttpExamServerApi(
                 Result.success(dto)
             }
         } catch (e: IOException) {
-            Result.failure(e)
+            Result.failure(mapIoException(e))
         }
     }
 

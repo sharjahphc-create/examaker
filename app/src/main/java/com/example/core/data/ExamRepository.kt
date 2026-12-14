@@ -29,6 +29,7 @@ import com.example.core.model.SubmissionRequest
 import com.example.core.model.SubmissionResult
 import com.example.core.model.TeacherMessage
 import com.example.core.model.TeacherMessageSeverity
+import com.example.core.model.TlsCertificateValidationException
 import com.example.core.network.ExamServerApi
 import com.example.core.network.RoutingExamServerApi
 import com.example.core.security.CryptoUnavailableException
@@ -102,9 +103,27 @@ class ExamRepository(
     @Volatile
     private var serverRetryAfterMs: Long? = null
 
+    @Volatile
+    private var heartbeatRetryAfterMs: Long? = null
+
+    @Volatile
+    private var lifecycleCooldownUntilMs: Long = 0L
+
+    @Volatile
+    private var messagesCooldownUntilMs: Long = 0L
+
+    @Volatile
+    private var helpSyncCooldownUntilMs: Long = 0L
+
     fun consumeServerRetryAfterMs(): Long? {
         val value = serverRetryAfterMs
         serverRetryAfterMs = null
+        return value
+    }
+
+    fun consumeHeartbeatRetryAfterMs(): Long? {
+        val value = heartbeatRetryAfterMs
+        heartbeatRetryAfterMs = null
         return value
     }
 
@@ -120,6 +139,27 @@ class ExamRepository(
 
     private val _sessionForbidden = MutableStateFlow(false)
     val sessionForbidden: StateFlow<Boolean> = _sessionForbidden.asStateFlow()
+
+    private val _tlsPairingRequired = MutableStateFlow(false)
+    val tlsPairingRequired: StateFlow<Boolean> = _tlsPairingRequired.asStateFlow()
+
+    fun notifyTlsPairingRequired() {
+        _tlsPairingRequired.value = true
+    }
+
+    suspend fun updateEndpointAfterQrRescan(newEndpoint: ExamServerEndpoint) {
+        if (serverApi is RoutingExamServerApi) {
+            serverApi.updateActiveEndpoint(newEndpoint)
+        }
+        val session = dao.getSession()
+        if (session != null) {
+            dao.upsertSession(
+                session.copy(endpointJson = JsonSerialization.toJson(newEndpoint))
+            )
+        }
+        _tlsPairingRequired.value = false
+        _lastErrorCode.value = null
+    }
 
     val answersFlow: Flow<Map<String, LocalAnswerState>> =
         dao.observeAnswers().map { entities ->
@@ -241,6 +281,11 @@ class ExamRepository(
         } catch (e: SessionForbiddenException) {
             _sessionForbidden.value = true
             return Result.failure(e)
+        } catch (e: TlsCertificateValidationException) {
+            _tlsPairingRequired.value = true
+            return Result.failure(e)
+        } catch (e: ApiHttpException) {
+            return Result.failure(e)
         }
         if (!acked) {
             return Result.failure(IllegalStateException("ERR-NET-CONFIRM"))
@@ -262,9 +307,11 @@ class ExamRepository(
             when (it) {
                 is SessionExpiredException -> _sessionExpired.value = true
                 is SessionForbiddenException -> _sessionForbidden.value = true
+                is TlsCertificateValidationException -> _tlsPairingRequired.value = true
             }
             return Result.failure(it)
         }
+        _tlsPairingRequired.value = false
 
         val encryptedToken: String
         val encryptedExam: String
@@ -743,6 +790,14 @@ class ExamRepository(
                             resetEventsAfterFailure(eventsToSend, SaveState.NOT_CONNECTED, attemptMs)
                             false
                         }
+                        err is TlsCertificateValidationException -> {
+                            _tlsPairingRequired.value = true
+                            consecutiveFailures += 1
+                            _isConnected.value = false
+                            _lastErrorCode.value = err.supportCode
+                            resetEventsAfterFailure(eventsToSend, SaveState.NOT_CONNECTED, attemptMs)
+                            false
+                        }
                         err is ApiHttpException && err.httpCode == 429 -> {
                             consecutiveFailures += 1
                             serverRetryAfterMs = err.retryAfterMs
@@ -816,6 +871,8 @@ class ExamRepository(
         return result.fold(
             onSuccess = { hb ->
                 consecutiveFailures = 0
+                heartbeatRetryAfterMs = null
+                _tlsPairingRequired.value = false
                 _isConnected.value = true
                 _lastErrorCode.value = null
                 val snapshot = serverClock.syncFromServer(
@@ -842,18 +899,42 @@ class ExamRepository(
                 Result.success(snapshot)
             },
             onFailure = { err ->
-                when (err) {
-                    is SessionExpiredException -> _sessionExpired.value = true
-                    is SessionForbiddenException -> _sessionForbidden.value = true
+                when {
+                    err is SessionExpiredException -> {
+                        _sessionExpired.value = true
+                        consecutiveFailures += 1
+                        _isConnected.value = false
+                        _lastErrorCode.value = err.supportCode
+                        dao.replaceAnswerSaveState(SaveState.SAVED_ON_DEVICE.name, SaveState.NOT_CONNECTED.name)
+                    }
+                    err is SessionForbiddenException -> {
+                        _sessionForbidden.value = true
+                        consecutiveFailures += 1
+                        _isConnected.value = false
+                        _lastErrorCode.value = err.supportCode
+                        dao.replaceAnswerSaveState(SaveState.SAVED_ON_DEVICE.name, SaveState.NOT_CONNECTED.name)
+                    }
+                    err is TlsCertificateValidationException -> {
+                        _tlsPairingRequired.value = true
+                        consecutiveFailures += 1
+                        _isConnected.value = false
+                        _lastErrorCode.value = err.supportCode
+                        dao.replaceAnswerSaveState(SaveState.SAVED_ON_DEVICE.name, SaveState.NOT_CONNECTED.name)
+                    }
+                    err is ApiHttpException && err.httpCode == 429 -> {
+                        consecutiveFailures += 1
+                        heartbeatRetryAfterMs = (err.retryAfterMs ?: computeBackoffMs(consecutiveFailures, applyJitter = false))
+                            .coerceAtLeast(1000L)
+                        _isConnected.value = true
+                        _lastErrorCode.value = "ERR-RATE-429"
+                    }
+                    else -> {
+                        consecutiveFailures += 1
+                        _isConnected.value = false
+                        _lastErrorCode.value = "ERR-HB-OFFLINE"
+                        dao.replaceAnswerSaveState(SaveState.SAVED_ON_DEVICE.name, SaveState.NOT_CONNECTED.name)
+                    }
                 }
-                consecutiveFailures += 1
-                _isConnected.value = false
-                _lastErrorCode.value = when (err) {
-                    is SessionExpiredException -> err.supportCode
-                    is SessionForbiddenException -> err.supportCode
-                    else -> "ERR-HB-OFFLINE"
-                }
-                dao.replaceAnswerSaveState(SaveState.SAVED_ON_DEVICE.name, SaveState.NOT_CONNECTED.name)
                 Result.failure(err)
             },
         )
@@ -959,6 +1040,7 @@ class ExamRepository(
                     extensionMinutes = response.heartbeat.extensionMinutes,
                     examStatus = response.heartbeat.examStatus.name,
                 )
+                _tlsPairingRequired.value = false
                 _isConnected.value = true
 
                 if (response.submission is SubmissionResult.Confirmed) {
@@ -981,11 +1063,29 @@ class ExamRepository(
                 Result.success(snapshot)
             },
             onFailure = { err ->
-                when (err) {
-                    is SessionExpiredException -> _sessionExpired.value = true
-                    is SessionForbiddenException -> _sessionForbidden.value = true
+                when {
+                    err is SessionExpiredException -> {
+                        _sessionExpired.value = true
+                        _isConnected.value = false
+                    }
+                    err is SessionForbiddenException -> {
+                        _sessionForbidden.value = true
+                        _isConnected.value = false
+                    }
+                    err is TlsCertificateValidationException -> {
+                        _tlsPairingRequired.value = true
+                        _isConnected.value = false
+                        _lastErrorCode.value = err.supportCode
+                    }
+                    err is ApiHttpException && err.httpCode == 429 -> {
+                        serverRetryAfterMs = err.retryAfterMs
+                        _isConnected.value = true
+                        _lastErrorCode.value = "ERR-RATE-429"
+                    }
+                    else -> {
+                        _isConnected.value = false
+                    }
                 }
-                _isConnected.value = false
                 Result.failure(err)
             },
         )
@@ -1064,7 +1164,21 @@ class ExamRepository(
             }
 
             is SubmissionResult.PendingConnection -> {
-                _isConnected.value = false
+                when (result.supportCode) {
+                    "ERR-TLS-02" -> {
+                        _tlsPairingRequired.value = true
+                        _isConnected.value = false
+                        _lastErrorCode.value = "ERR-TLS-02"
+                    }
+                    "ERR-RATE-429" -> {
+                        serverRetryAfterMs = result.retryAfterMs
+                        _isConnected.value = true
+                        _lastErrorCode.value = "ERR-RATE-429"
+                    }
+                    else -> {
+                        _isConnected.value = false
+                    }
+                }
                 _submissionState.value = PersistedSubmissionState.SUBMISSION_PENDING
                 dao.updateSubmissionState(PersistedSubmissionState.SUBMISSION_PENDING.name, idempotencyKey)
             }
@@ -1093,7 +1207,23 @@ class ExamRepository(
 
     suspend fun fetchAssetBytes(assetId: String): Result<ByteArray> {
         val token = cachedSessionToken ?: return Result.failure(IllegalStateException("No active session"))
-        return serverApi.fetchAssetBytes(token, assetId)
+        val currentStatus = serverClock.currentSnapshot().examStatus
+        if (currentStatus != ExamStatus.ACTIVE) {
+            return Result.failure(
+                ApiHttpException(
+                    httpCode = 409,
+                    errorCode = "EXAM_${currentStatus.name}",
+                    serverMessage = "Exam assets are available only while the exam is ACTIVE.",
+                )
+            )
+        }
+        return serverApi.fetchAssetBytes(token, assetId).onFailure { err ->
+            when (err) {
+                is SessionExpiredException -> _sessionExpired.value = true
+                is SessionForbiddenException -> _sessionForbidden.value = true
+                is TlsCertificateValidationException -> _tlsPairingRequired.value = true
+            }
+        }
     }
 
     suspend fun clearExpiredSessionTokenOnly() {
@@ -1162,6 +1292,8 @@ class ExamRepository(
 
     suspend fun flushLifecycleEvents(): Boolean {
         val token = cachedSessionToken ?: return false
+        val nowMs = timeProviderMs()
+        if (nowMs < lifecycleCooldownUntilMs) return false
         val unsent = dao.getUnsentLifecycleEvents()
         if (unsent.isEmpty()) return true
         val mapped = unsent.mapNotNull { entity ->
@@ -1177,12 +1309,19 @@ class ExamRepository(
         if (mapped.isEmpty()) return true
         val result = serverApi.reportObservableEventBatch(token, mapped)
         return if (result.isSuccess) {
+            lifecycleCooldownUntilMs = 0L
             dao.markLifecycleEventsSent(mapped.map { it.eventId })
             true
         } else {
-            when (result.exceptionOrNull()) {
-                is SessionExpiredException -> _sessionExpired.value = true
-                is SessionForbiddenException -> _sessionForbidden.value = true
+            val err = result.exceptionOrNull()
+            when {
+                err is SessionExpiredException -> _sessionExpired.value = true
+                err is SessionForbiddenException -> _sessionForbidden.value = true
+                err is TlsCertificateValidationException -> _tlsPairingRequired.value = true
+                err is ApiHttpException && err.httpCode == 429 -> {
+                    val waitMs = (err.retryAfterMs ?: 15_000L).coerceAtLeast(1000L)
+                    lifecycleCooldownUntilMs = nowMs + waitMs
+                }
             }
             false
         }
@@ -1262,6 +1401,11 @@ class ExamRepository(
                 _isConnected.value = false
                 result
             }
+            HelpRequestSubmitResult.TlsError -> {
+                _tlsPairingRequired.value = true
+                _isConnected.value = false
+                result
+            }
             is HelpRequestSubmitResult.RateLimited -> {
                 val cooldownMs = result.retryAfterMs?.coerceAtLeast(1000L) ?: 30_000L
                 val restored = if (previousBeforeAttempt != null &&
@@ -1309,8 +1453,21 @@ class ExamRepository(
 
     suspend fun syncHelpRequestStatus(): Result<HelpRequestRecord?> = helpMutex.withLock {
         val token = cachedSessionToken ?: return@withLock Result.failure(IllegalStateException("No active session"))
+        val nowMs = timeProviderMs()
+        if (nowMs < helpSyncCooldownUntilMs) {
+            return@withLock Result.failure(
+                ApiHttpException(
+                    httpCode = 429,
+                    errorCode = "RATE_LIMITED",
+                    serverMessage = "Help status sync rate-limited",
+                    retryable = true,
+                    retryAfterMs = (helpSyncCooldownUntilMs - nowMs).coerceAtLeast(1000L),
+                )
+            )
+        }
         val res = serverApi.getLatestHelpRequest(token)
         res.onSuccess { record ->
+            helpSyncCooldownUntilMs = 0L
             val existing = dao.getHelpRequest()
             if (record != null) {
                 if (existing?.status != HelpRequestStatus.PENDING_SEND.name || record.status == HelpRequestStatus.OPEN) {
@@ -1325,9 +1482,14 @@ class ExamRepository(
                 )
             }
         }.onFailure { err ->
-            when (err) {
-                is SessionExpiredException -> _sessionExpired.value = true
-                is SessionForbiddenException -> _sessionForbidden.value = true
+            when {
+                err is SessionExpiredException -> _sessionExpired.value = true
+                err is SessionForbiddenException -> _sessionForbidden.value = true
+                err is TlsCertificateValidationException -> _tlsPairingRequired.value = true
+                err is ApiHttpException && err.httpCode == 429 -> {
+                    val waitMs = (err.retryAfterMs ?: 15_000L).coerceAtLeast(1000L)
+                    helpSyncCooldownUntilMs = nowMs + waitMs
+                }
             }
         }
         res
@@ -1363,7 +1525,22 @@ class ExamRepository(
         val res: Result<Int> = messagesMutex.withLock {
             val token = cachedSessionToken ?: return@withLock Result.failure(IllegalStateException("No active session"))
             val session = dao.getSession()
-            var lastShown = maxOf(cachedLastShownMessageSeq, session?.lastShownMessageSeq ?: 0L)
+            if (session == null || !session.identityConfirmed) {
+                return@withLock Result.success(0)
+            }
+            val nowMs = timeProviderMs()
+            if (nowMs < messagesCooldownUntilMs) {
+                return@withLock Result.failure(
+                    ApiHttpException(
+                        httpCode = 429,
+                        errorCode = "RATE_LIMITED",
+                        serverMessage = "Teacher message sync rate-limited",
+                        retryable = true,
+                        retryAfterMs = (messagesCooldownUntilMs - nowMs).coerceAtLeast(1000L),
+                    )
+                )
+            }
+            var lastShown = maxOf(cachedLastShownMessageSeq, session.lastShownMessageSeq)
             if (serverLatestSeq != null && serverLatestSeq <= lastShown) {
                 return@withLock Result.success(0)
             }
@@ -1373,12 +1550,18 @@ class ExamRepository(
                 guardPages += 1
                 val pageResult = serverApi.fetchMessages(token, afterSeq = lastShown)
                 val page = pageResult.getOrElse { err ->
-                    when (err) {
-                        is SessionExpiredException -> _sessionExpired.value = true
-                        is SessionForbiddenException -> _sessionForbidden.value = true
+                    when {
+                        err is SessionExpiredException -> _sessionExpired.value = true
+                        err is SessionForbiddenException -> _sessionForbidden.value = true
+                        err is TlsCertificateValidationException -> _tlsPairingRequired.value = true
+                        err is ApiHttpException && err.httpCode == 429 -> {
+                            val waitMs = (err.retryAfterMs ?: 15_000L).coerceAtLeast(1000L)
+                            messagesCooldownUntilMs = timeProviderMs() + waitMs
+                        }
                     }
                     return@withLock Result.failure(err)
                 }
+                messagesCooldownUntilMs = 0L
 
                 val unseen = page.messages
                     .filter { it.messageSeq > lastShown }
@@ -1416,6 +1599,7 @@ class ExamRepository(
         var needsCatchUp = false
         messagesMutex.withLock {
             val session = dao.getSession() ?: return@withLock
+            if (!session.identityConfirmed) return@withLock
             val currentLastShown = maxOf(cachedLastShownMessageSeq, session.lastShownMessageSeq)
             if (message.messageSeq <= currentLastShown) {
                 return@withLock

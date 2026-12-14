@@ -55,6 +55,7 @@ fun QrScannerDialog(
     showDemoButton: Boolean,
     onQrDetected: (String) -> Unit,
     onDismiss: () -> Unit,
+    secureWindow: Boolean = false,
 ) {
     val context = LocalContext.current
     var hasPermission by remember {
@@ -81,6 +82,7 @@ fun QrScannerDialog(
             )
         },
         text = {
+            ApplySecureDialogFlag(enabled = secureWindow)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -252,7 +252,11 @@ fun JoinScreen(
                 )
 
                 state.error?.let { err ->
-                    ErrorBannerCard(error = err, onDismiss = onDismissError)
+                    ErrorBannerCard(
+                        error = err,
+                        onDismiss = onDismissError,
+                        onRescanQr = { showQrScanner = true },
+                    )
                 }
 
                 // Live classroom server vs offline simulator selector

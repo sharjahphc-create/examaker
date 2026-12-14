@@ -37,6 +37,7 @@ import com.example.core.model.SubmissionReceipt
 import com.example.core.model.SubmissionResult
 import com.example.core.model.TeacherMessage
 import com.example.core.model.TeacherMessageSeverity
+import com.example.core.model.TlsCertificateValidationException
 import com.example.core.network.FakeExamServer
 import com.example.core.network.FakeServerConfig
 import com.example.core.network.HttpExamServerApi
@@ -164,6 +165,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
     private var retrySyncJob: Job? = null
     private var countdownTickerJob: Job? = null
     private var shortAnswerDebounceJob: Job? = null
+    private var assetPrefetchJob: Job? = null
     private var reportedLowBattery = false
     private var reportedLowStorage = false
     private var backgroundedAtElapsedMs: Long? = null
@@ -291,6 +293,20 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             launch {
+                repo.tlsPairingRequired.collect { tlsRequired ->
+                    val route = _uiState.value.currentRoute
+                    if (tlsRequired && (
+                            route == ExamRoute.LOGIN ||
+                                route == ExamRoute.CONFIRM_IDENTITY ||
+                                route == ExamRoute.EXAM ||
+                                route == ExamRoute.REVIEW_ANSWERS
+                            )
+                    ) {
+                        showTlsRescanError("ERR-TLS-02")
+                    }
+                }
+            }
+            launch {
                 repo.confirmedReceipt.collect { receipt ->
                     if (receipt != null) {
                         stopExamLoops()
@@ -335,8 +351,15 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 startExamLoops()
-                prefetchExamAssets(restored.exam)
+                if (repo.serverClock.currentSnapshot().examStatus == ExamStatus.ACTIVE) {
+                    prefetchExamAssets(restored.exam)
+                }
                 repo.resyncAfterReconnect()
+                val updatedClock = repo.serverClock.currentSnapshot()
+                _uiState.update { it.copy(clock = updatedClock) }
+                if (updatedClock.examStatus == ExamStatus.ACTIVE) {
+                    prefetchExamAssets(restored.exam)
+                }
             },
             onFailure = { err ->
                 if (err is CryptoUnavailableException) {
@@ -541,12 +564,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = ClientError(
-                                title = ctx.getString(R.string.join_headline),
-                                message = ctx.getString(R.string.error_cert_mismatch),
-                                nextStep = ctx.getString(R.string.join_scan_qr_button),
-                                supportCode = res.supportCode,
-                            ),
+                            error = buildTlsRescanClientError(ctx, res.supportCode),
                         )
                     }
                 }
@@ -591,6 +609,140 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                                 supportCode = res.supportCode,
                             ),
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    fun rescanQrForCertificateRotation(rawPayload: String) {
+        val ctx = getApplication<Application>()
+        val repo = repository ?: return
+        val state = _uiState.value
+        when (val parsed = QrPayloadParser.parseResult(rawPayload)) {
+            QrParseResult.UnsupportedVersion -> {
+                _uiState.update {
+                    it.copy(
+                        error = ClientError(
+                            title = ctx.getString(R.string.error_tls_rescan_title),
+                            message = ctx.getString(R.string.error_version_incompatible),
+                            nextStep = ctx.getString(R.string.action_close),
+                            supportCode = "ERR-QR-VER",
+                        )
+                    )
+                }
+            }
+            QrParseResult.InvalidFormat -> {
+                _uiState.update {
+                    it.copy(
+                        error = ClientError(
+                            title = ctx.getString(R.string.error_tls_rescan_title),
+                            message = ctx.getString(R.string.error_invalid_qr),
+                            nextStep = ctx.getString(R.string.action_rescan_qr),
+                            supportCode = "ERR-QR-01",
+                            isTlsRescanRequired = true,
+                        )
+                    )
+                }
+            }
+            is QrParseResult.Parsed -> {
+                val scannedEndpoint = parsed.endpoint.copy(useSimulator = state.useSimulator)
+                val existingJoinCode = state.pendingEndpoint?.joinCode
+                if (!existingJoinCode.isNullOrBlank() &&
+                    !existingJoinCode.equals(scannedEndpoint.joinCode, ignoreCase = true)
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            error = ClientError(
+                                title = ctx.getString(R.string.error_tls_rescan_title),
+                                message = ctx.getString(R.string.error_tls_rescan_wrong_server),
+                                nextStep = ctx.getString(R.string.action_rescan_qr),
+                                supportCode = "ERR-QR-MISMATCH",
+                                isTlsRescanRequired = true,
+                            )
+                        )
+                    }
+                    return
+                }
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isLoading = true, error = null) }
+                    when (val res = repo.connectToServer(scannedEndpoint, HttpExamServerApi.CLIENT_API_VERSION)) {
+                        is ServerConnectionResult.Connected -> {
+                            val updatedEndpoint = scannedEndpoint.copy(
+                                certFingerprint = scannedEndpoint.certFingerprint ?: res.capturedSpkiFingerprintHex,
+                                receiptPublicKeyBase64Url = scannedEndpoint.receiptPublicKeyBase64Url
+                                    ?: res.receiptPublicKeyBase64Url,
+                            )
+                            repo.updateEndpointAfterQrRescan(updatedEndpoint)
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    pendingEndpoint = updatedEndpoint,
+                                    connectedServerName = res.serverName,
+                                    error = null,
+                                )
+                            }
+                            if (_uiState.value.isExamInForegroundRoute) {
+                                startExamLoops()
+                                repo.resyncAfterReconnect(flushPendingAfter = true)
+                                triggerSyncWithBackoff()
+                                val currentClock = repo.serverClock.currentSnapshot()
+                                _uiState.update { it.copy(clock = currentClock) }
+                                val currentExam = _uiState.value.exam
+                                if (currentExam != null && currentClock.examStatus == ExamStatus.ACTIVE) {
+                                    prefetchExamAssets(currentExam)
+                                }
+                            }
+                        }
+                        is ServerConnectionResult.CertificateMismatch -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    error = buildTlsRescanClientError(ctx, res.supportCode),
+                                )
+                            }
+                        }
+                        is ServerConnectionResult.VersionIncompatible -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    error = ClientError(
+                                        title = ctx.getString(R.string.error_tls_rescan_title),
+                                        message = ctx.getString(R.string.error_version_incompatible),
+                                        nextStep = ctx.getString(R.string.action_close),
+                                        supportCode = res.supportCode,
+                                    ),
+                                )
+                            }
+                        }
+                        is ServerConnectionResult.RateLimited -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    error = ClientError(
+                                        title = ctx.getString(R.string.error_tls_rescan_title),
+                                        message = formatRateLimitMessage(ctx, res.retryAfterMs),
+                                        nextStep = ctx.getString(R.string.action_retry),
+                                        supportCode = res.supportCode,
+                                        isTlsRescanRequired = true,
+                                    ),
+                                )
+                            }
+                        }
+                        is ServerConnectionResult.NetworkError -> {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    error = ClientError(
+                                        title = ctx.getString(R.string.error_tls_rescan_title),
+                                        message = ctx.getString(R.string.error_network_unreachable),
+                                        nextStep = ctx.getString(R.string.action_rescan_qr),
+                                        supportCode = res.supportCode,
+                                        isTlsRescanRequired = true,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -780,20 +932,29 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                is StudentLoginResult.CertificateMismatch -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            error = buildTlsRescanClientError(ctx, res.supportCode),
+                        )
+                    }
+                }
+
                 is StudentLoginResult.NetworkError -> {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            error = ClientError(
-                                title = ctx.getString(R.string.login_headline),
-                                message = if (res.supportCode == "ERR-TLS-02") {
-                                    ctx.getString(R.string.error_cert_mismatch)
-                                } else {
-                                    ctx.getString(R.string.error_network_unreachable)
-                                },
-                                nextStep = ctx.getString(R.string.action_retry),
-                                supportCode = res.supportCode,
-                            ),
+                            error = if (res.supportCode == "ERR-TLS-02") {
+                                buildTlsRescanClientError(ctx, res.supportCode)
+                            } else {
+                                ClientError(
+                                    title = ctx.getString(R.string.login_headline),
+                                    message = ctx.getString(R.string.error_network_unreachable),
+                                    nextStep = ctx.getString(R.string.action_retry),
+                                    supportCode = res.supportCode,
+                                )
+                            },
                         )
                     }
                 }
@@ -841,7 +1002,9 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         startExamLoops()
-                        prefetchExamAssets(exam)
+                        if (repo.serverClock.currentSnapshot().examStatus == ExamStatus.ACTIVE) {
+                            prefetchExamAssets(exam)
+                        }
                     }
                 },
                 onFailure = { err ->
@@ -857,6 +1020,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                         is SessionForbiddenException -> {
                             _uiState.update { it.copy(isLoading = false, pendingLoginMatch = null) }
                             handleSessionForbiddenFromServer()
+                        }
+                        is TlsCertificateValidationException -> {
+                            _uiState.update { it.copy(isLoading = false) }
+                            showTlsRescanError(err.supportCode)
                         }
                         is ApiHttpException -> {
                             val message = when {
@@ -1110,9 +1277,10 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                             it.copy(helpCooldownNotice = ctx.getString(R.string.help_rejected_notice))
                         }
                     }
+                    HelpRequestSubmitResult.TlsError,
                     HelpRequestSubmitResult.Unauthorized,
                     HelpRequestSubmitResult.Forbidden -> {
-                        // Handled reactively via repo.sessionExpired / repo.sessionForbidden
+                        // Handled reactively via repo.tlsPairingRequired / repo.sessionExpired / repo.sessionForbidden
                     }
                 }
             } finally {
@@ -1169,6 +1337,8 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     val pendingMessage = when (result.supportCode) {
                         "ERR-SUB-QUEUE" -> ctx.getString(R.string.submission_pending_queue_body)
                         "ERR-SUB-PENDING" -> ctx.getString(R.string.submission_pending_server_body)
+                        "ERR-TLS-02" -> ctx.getString(R.string.error_cert_mismatch)
+                        "ERR-RATE-429" -> formatSubmissionRateLimitMessage(ctx, result.retryAfterMs)
                         else -> ctx.getString(R.string.submission_pending_body)
                     }
                     _uiState.update {
@@ -1325,6 +1495,9 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         val result = repo.sendHeartbeat()
         result.onSuccess { snapshot ->
             _uiState.update { it.copy(clock = snapshot) }
+            if (snapshot.examStatus == ExamStatus.ACTIVE) {
+                _uiState.value.exam?.let { prefetchExamAssets(it) }
+            }
             if (snapshot.examStatus == ExamStatus.ENDED &&
                 _uiState.value.isExamInForegroundRoute &&
                 !_uiState.value.isAutoFinalizingEndedExam
@@ -1381,16 +1554,33 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun prefetchExamAssets(exam: ExamPackage) {
         val repo = repository ?: return
+        if (repo.serverClock.currentSnapshot().examStatus != ExamStatus.ACTIVE) return
+        if (assetPrefetchJob?.isActive == true) return
         val assetIds = (exam.questions.flatMap { it.assetIds } +
             exam.questions.flatMap { q -> q.options.mapNotNull { it.assetId } }).distinct()
         if (assetIds.isEmpty()) return
+        if (assetIds.all { _uiState.value.loadedAssets.containsKey(it) }) return
 
-        viewModelScope.launch {
+        assetPrefetchJob = viewModelScope.launch {
             for (assetId in assetIds) {
+                if (!isActive || repo.serverClock.currentSnapshot().examStatus != ExamStatus.ACTIVE) break
                 if (_uiState.value.loadedAssets.containsKey(assetId)) continue
-                repo.fetchAssetBytes(assetId).onSuccess { bytes ->
+                val res = repo.fetchAssetBytes(assetId)
+                if (res.isSuccess) {
+                    val bytes = res.getOrThrow()
                     _uiState.update { prev ->
                         prev.copy(loadedAssets = prev.loadedAssets + (assetId to bytes))
+                    }
+                } else {
+                    val err = res.exceptionOrNull()
+                    when {
+                        err is TlsCertificateValidationException ||
+                            err is SessionExpiredException ||
+                            err is SessionForbiddenException -> break
+                        err is ApiHttpException && err.httpCode == 409 -> break
+                        err is ApiHttpException && err.httpCode == 429 -> {
+                            delay((err.retryAfterMs ?: 2000L).coerceIn(500L, 60_000L))
+                        }
                     }
                 }
             }
@@ -1411,15 +1601,21 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
 
         heartbeatJob?.cancel()
         heartbeatJob = viewModelScope.launch {
+            var nextDelayMs = if (_uiState.value.useSimulator && serverConfig.value.useDemoFastHeartbeat) {
+                5_000L
+            } else {
+                ExamRepository.DEFAULT_HEARTBEAT_INTERVAL_MS
+            }
             while (isActive && _uiState.value.isExamInForegroundRoute) {
-                val intervalMs = if (_uiState.value.useSimulator && serverConfig.value.useDemoFastHeartbeat) {
+                delay(nextDelayMs)
+                handleHeartbeatResult()
+                refreshDeviceHealth()
+                val baseIntervalMs = if (_uiState.value.useSimulator && serverConfig.value.useDemoFastHeartbeat) {
                     5_000L
                 } else {
                     ExamRepository.DEFAULT_HEARTBEAT_INTERVAL_MS
                 }
-                delay(intervalMs)
-                handleHeartbeatResult()
-                refreshDeviceHealth()
+                nextDelayMs = maxOf(baseIntervalMs, repo.consumeHeartbeatRetryAfterMs() ?: 0L)
             }
         }
 
@@ -1442,6 +1638,7 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                             submitExam(serverFinalized = true)
                         } else if (liveEvent.status == ExamStatus.ACTIVE) {
                             repo.resyncAfterReconnect()
+                            _uiState.value.exam?.let { prefetchExamAssets(it) }
                         }
                     }
 
@@ -1471,12 +1668,27 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     is LiveServerEvent.TeacherMessageReceived -> {
-                        repo.onLiveTeacherMessage(liveEvent.message)
+                        if (_uiState.value.exam != null) {
+                            repo.onLiveTeacherMessage(liveEvent.message)
+                        }
+                    }
+
+                    is LiveServerEvent.ConnectionDegraded -> {
+                        // Fall back to REST state/messages polling while WebSocket backs off or stopped (1008/1013)
+                        repo.resyncAfterReconnect(flushPendingAfter = true)
+                        handleHeartbeatResult()
+                    }
+
+                    is LiveServerEvent.TlsPinFailed -> {
+                        repo.notifyTlsPairingRequired()
                     }
 
                     LiveServerEvent.Reconnected -> {
                         repo.resyncAfterReconnect()
                         repo.flushLifecycleEvents()
+                        if (repo.serverClock.currentSnapshot().examStatus == ExamStatus.ACTIVE) {
+                            _uiState.value.exam?.let { prefetchExamAssets(it) }
+                        }
                     }
                 }
             }
@@ -1489,6 +1701,34 @@ class ExamViewModel(application: Application) : AndroidViewModel(application) {
         liveEventsJob?.cancel()
         retrySyncJob?.cancel()
         shortAnswerDebounceJob?.cancel()
+        assetPrefetchJob?.cancel()
+    }
+
+    private fun buildTlsRescanClientError(ctx: Application, supportCode: String): ClientError =
+        ClientError(
+            title = ctx.getString(R.string.error_tls_rescan_title),
+            message = ctx.getString(R.string.error_cert_mismatch),
+            nextStep = ctx.getString(R.string.action_rescan_qr),
+            supportCode = supportCode,
+            isTlsRescanRequired = true,
+        )
+
+    private fun showTlsRescanError(supportCode: String) {
+        val ctx = getApplication<Application>()
+        _uiState.update {
+            it.copy(
+                error = buildTlsRescanClientError(ctx, supportCode),
+                showSubmissionPendingDialog = false,
+            )
+        }
+    }
+
+    private fun formatSubmissionRateLimitMessage(ctx: Application, retryAfterMs: Long?): String {
+        if (retryAfterMs != null && retryAfterMs > 0L) {
+            val seconds = ((retryAfterMs + 999L) / 1000L).coerceAtLeast(1L)
+            return ctx.getString(R.string.error_submission_rate_limited_seconds, seconds)
+        }
+        return ctx.getString(R.string.error_submission_rate_limited)
     }
 
     private fun showCryptoUnavailableError() {

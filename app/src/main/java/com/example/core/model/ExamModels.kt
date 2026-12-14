@@ -106,6 +106,7 @@ sealed interface StudentLoginResult {
     data class KeyMismatch(val supportCode: String) : StudentLoginResult
     data class VersionIncompatible(val supportCode: String) : StudentLoginResult
     data class RateLimited(val supportCode: String, val retryAfterMs: Long? = null) : StudentLoginResult
+    data class CertificateMismatch(val supportCode: String) : StudentLoginResult
     data class NetworkError(val supportCode: String, val detail: String = "") : StudentLoginResult
 }
 
@@ -248,6 +249,7 @@ sealed interface HelpRequestSubmitResult {
     data class ActiveOrResolved(val record: HelpRequestRecord) : HelpRequestSubmitResult
     data class RateLimited(val retryAfterMs: Long? = null) : HelpRequestSubmitResult
     data object NetworkUnavailable : HelpRequestSubmitResult
+    data object TlsError : HelpRequestSubmitResult
     data object Unauthorized : HelpRequestSubmitResult
     data object Forbidden : HelpRequestSubmitResult
     data class Rejected(val detail: String = "") : HelpRequestSubmitResult
@@ -321,7 +323,10 @@ data class SavedReceiptRecord(
 
 sealed interface SubmissionResult {
     data class Confirmed(val receipt: SubmissionReceipt) : SubmissionResult
-    data class PendingConnection(val supportCode: String) : SubmissionResult
+    data class PendingConnection(
+        val supportCode: String,
+        val retryAfterMs: Long? = null,
+    ) : SubmissionResult
     data class VerificationFailed(val supportCode: String, val message: String) : SubmissionResult
     data class ServerRejected(val supportCode: String, val message: String) : SubmissionResult
 }
@@ -353,6 +358,15 @@ sealed interface LiveServerEvent {
         val message: TeacherMessage,
     ) : LiveServerEvent
 
+    data class ConnectionDegraded(
+        val retryAfterMs: Long? = null,
+        val closeCode: Int? = null,
+    ) : LiveServerEvent
+
+    data class TlsPinFailed(
+        val supportCode: String = "ERR-TLS-02",
+    ) : LiveServerEvent
+
     data object Reconnected : LiveServerEvent
 }
 
@@ -365,6 +379,12 @@ class SessionForbiddenException(
     val supportCode: String = "ERR-AUTH-FORBIDDEN",
     message: String = "Access denied for this token type.",
 ) : IllegalStateException(message)
+
+class TlsCertificateValidationException(
+    val supportCode: String = "ERR-TLS-02",
+    message: String = "Server TLS certificate verification failed.",
+    cause: Throwable? = null,
+) : java.io.IOException(message, cause)
 
 class ApiHttpException(
     val httpCode: Int,
@@ -379,4 +399,5 @@ data class ClientError(
     val message: String,
     val nextStep: String,
     val supportCode: String,
+    val isTlsRescanRequired: Boolean = false,
 )

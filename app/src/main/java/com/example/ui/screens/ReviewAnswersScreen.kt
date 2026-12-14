@@ -64,6 +64,7 @@ import com.example.core.model.QuestionType
 import com.example.core.model.ReviewQuestionStatus
 import com.example.core.model.SaveState
 import com.example.ui.ExamUiState
+import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.SaveStateBadge
 import com.example.ui.components.SecureAlertDialog
 import com.example.ui.theme.ExamMakerTheme
@@ -154,6 +155,8 @@ fun ReviewAnswersScreen(
     onDismissSubmitConfirm: () -> Unit,
     onConfirmSubmitExam: () -> Unit,
     onDismissPendingDialog: () -> Unit,
+    onDismissError: () -> Unit = {},
+    onRescanQr: (() -> Unit)? = null,
 ) {
     val exam = state.exam ?: return
     val resources = LocalContext.current.resources
@@ -232,6 +235,19 @@ fun ReviewAnswersScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (state.submissionPendingSupportCode == "ERR-TLS-02" && onRescanQr != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismissPendingDialog()
+                                onRescanQr()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pending_rescan_qr_button"),
+                        ) {
+                            Text(stringResource(R.string.action_rescan_qr))
+                        }
                     }
                 }
             },
@@ -376,6 +392,15 @@ fun ReviewAnswersScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                state.error?.let { err ->
+                    item {
+                        ErrorBannerCard(
+                            error = err,
+                            onDismiss = onDismissError,
+                            onRescanQr = onRescanQr,
+                        )
+                    }
+                }
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),

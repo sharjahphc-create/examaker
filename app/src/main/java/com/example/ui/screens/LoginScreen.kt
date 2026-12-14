@@ -64,6 +64,7 @@ fun LoginScreen(
     onInputsChanged: (String, String) -> Unit,
     onSubmitLogin: () -> Unit,
     onDismissError: () -> Unit,
+    onRescanQr: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onBackToJoin)
 
@@ -204,7 +205,11 @@ fun LoginScreen(
                 }
 
                 state.error?.let { err ->
-                    ErrorBannerCard(error = err, onDismiss = onDismissError)
+                    ErrorBannerCard(
+                        error = err,
+                        onDismiss = onDismissError,
+                        onRescanQr = onRescanQr,
+                    )
                 }
 
                 OutlinedTextField(
@@ -287,6 +292,7 @@ fun ConfirmIdentityScreen(
     onConfirmYes: () -> Unit,
     onNotMe: () -> Unit,
     onDismissError: () -> Unit,
+    onRescanQr: (() -> Unit)? = null,
 ) {
     BackHandler(onBack = onNotMe)
 
@@ -334,7 +340,11 @@ fun ConfirmIdentityScreen(
                 }
 
                 state.error?.let { err ->
-                    ErrorBannerCard(error = err, onDismiss = onDismissError)
+                    ErrorBannerCard(
+                        error = err,
+                        onDismiss = onDismissError,
+                        onRescanQr = onRescanQr,
+                    )
                 }
 
                 Card(

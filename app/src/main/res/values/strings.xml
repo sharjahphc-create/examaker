@@ -54,7 +54,10 @@
     <string name="my_receipts_delete">Delete</string>
 
     <!-- Join Errors -->
-    <string name="error_cert_mismatch">This is not the expected exam server. Ask your teacher.</string>
+    <string name="error_cert_mismatch">The exam server\'s security certificate could not be verified or may have changed. Re-scan the updated QR code from your teacher\'s screen.</string>
+    <string name="error_tls_rescan_title">Server certificate changed</string>
+    <string name="action_rescan_qr">Scan updated QR code</string>
+    <string name="error_tls_rescan_wrong_server">The scanned QR code does not match your current exam server or join code. Ask your teacher before continuing.</string>
     <string name="error_version_incompatible">Please update ExamMaker before joining.</string>
     <string name="error_verification_mismatch">The verification code did not match your teacher\'s screen. Check the server address and ask your teacher before trying again.</string>
     <string name="error_invalid_qr">That QR code is not a valid ExamMaker server link. Ask your teacher or type the server address manually.</string>
@@ -165,6 +168,8 @@
     <string name="submission_pending_body">The exam server did not confirm your submission yet because the connection dropped. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission once reconnected.</string>
     <string name="submission_pending_queue_body">Some answer updates could not sync to the exam server before submitting. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission once reconnected.</string>
     <string name="submission_pending_server_body">The exam server has not finalized a receipt for your exam yet. Your answers remain safely saved on this device. Stay in the exam room and tap Retry submission in a moment.</string>
+    <string name="error_submission_rate_limited">The exam server is busy right now. Your answers remain safely saved on this device. Wait a moment and tap Retry submission.</string>
+    <string name="error_submission_rate_limited_seconds">The exam server is busy right now. Your answers remain safely saved on this device. Wait %1$d seconds and tap Retry submission.</string>
     <string name="submission_retry_button">Retry submission</string>
     <string name="exam_ended_by_server_banner">Exam ended — confirming your submission…</string>
 

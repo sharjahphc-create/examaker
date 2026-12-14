@@ -60,6 +60,13 @@ class RoutingExamServerApi(
         }
     }
 
+    fun updateActiveEndpoint(endpoint: ExamServerEndpoint) {
+        useSimulator = endpoint.useSimulator
+        if (!endpoint.useSimulator) {
+            httpApi.updateActiveEndpoint(endpoint)
+        }
+    }
+
     override suspend fun connectAndCheckVersion(
         endpoint: ExamServerEndpoint,
         clientApiVersion: Int,

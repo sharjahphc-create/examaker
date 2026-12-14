@@ -31,6 +31,25 @@ class CertificatePinMismatchException(
     "Server SPKI fingerprint mismatch (expected $expectedFingerprint, got $actualFingerprint)"
 )
 
+fun Throwable.isTlsCertificateError(): Boolean {
+    val visited = HashSet<Throwable>()
+    val queue = ArrayDeque<Throwable>()
+    queue.add(this)
+    while (queue.isNotEmpty() && visited.size < 24) {
+        val current = queue.removeFirst()
+        if (!visited.add(current)) continue
+        if (current is CertificatePinMismatchException ||
+            current is CertificateException ||
+            current is SSLPeerUnverifiedException
+        ) {
+            return true
+        }
+        current.cause?.let { queue.add(it) }
+        current.suppressed.forEach { queue.add(it) }
+    }
+    return false
+}
+
 /**
  * Verifies the exam server's TLS certificate SPKI SHA-256 fingerprint
  * (64 lowercase hex characters, compared case-insensitively per DECISIONS.md Q2).
@@ -80,6 +99,8 @@ class SpkiCertificatePinVerifier : CertificatePinVerifier {
                 val leaf = chain?.firstOrNull()
                     ?: throw CertificateException("Exam server presented an empty certificate chain.")
 
+                leaf.checkValidity()
+
                 val actualSpkiHex = computeSpkiSha256Hex(leaf)
                 onPresentedFingerprint(actualSpkiHex)
 
@@ -94,7 +115,7 @@ class SpkiCertificatePinVerifier : CertificatePinVerifier {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
 
-        val sslContext = SSLContext.getInstance("TLSv1.2").apply {
+        val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(trustManager), SecureRandom())
         }
 
