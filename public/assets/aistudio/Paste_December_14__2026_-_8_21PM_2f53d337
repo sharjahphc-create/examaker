@@ -1,0 +1,515 @@
+2026-12-14T15:53:24.7857103Z Current runner version: '2.338.2'
+2026-12-14T15:53:24.7882971Z ##[group]Runner Image Provisioner
+2026-12-14T15:53:24.7883897Z Hosted Compute Agent
+2026-12-14T15:53:24.7884548Z Version: 20261111.635
+2026-12-14T15:53:24.7885193Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-14T15:53:24.7885984Z Build Date: 2026-11-11T01:49:01Z
+2026-12-14T15:53:24.7886663Z Worker ID: {0a3981ec-5f07-4566-941e-11aa7f636052}
+2026-12-14T15:53:24.7887356Z Region: northcentralus
+2026-12-14T15:53:24.7888036Z Cloud: Azure
+2026-12-14T15:53:24.7889032Z ##[endgroup]
+2026-12-14T15:53:24.7890703Z ##[group]Operating System
+2026-12-14T15:53:24.7891351Z Ubuntu
+2026-12-14T15:53:24.7891830Z 26.04.1
+2026-12-14T15:53:24.7892843Z LTS
+2026-12-14T15:53:24.7893358Z ##[endgroup]
+2026-12-14T15:53:24.7893948Z ##[group]Runner Image
+2026-12-14T15:53:24.7894577Z Image: ubuntu-26.04
+2026-12-14T15:53:24.7895182Z Version: 20261129.15.1
+2026-12-14T15:53:24.7896490Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-14T15:53:24.7898024Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-14T15:53:24.7899396Z ##[endgroup]
+2026-12-14T15:53:24.7900740Z ##[group]GITHUB_TOKEN Permissions
+2026-12-14T15:53:24.7903062Z Contents: read
+2026-12-14T15:53:24.7903726Z Metadata: read
+2026-12-14T15:53:24.7904380Z Packages: read
+2026-12-14T15:53:24.7904965Z ##[endgroup]
+2026-12-14T15:53:24.7907302Z Secret source: Actions
+2026-12-14T15:53:24.7908409Z Cache mode: write
+2026-12-14T15:53:24.7909465Z Prepare workflow directory
+2026-12-14T15:53:24.8272254Z Prepare all required actions
+2026-12-14T15:53:24.8343815Z Getting action download info
+2026-12-14T15:53:25.1745741Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-14T15:53:25.2704623Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-14T15:53:25.6568360Z Download action repository 'gradle/actions@v4' (SHA:ed408507eac070d1f99cc633dbcf757c94c7933a)
+2026-12-14T15:53:26.3440465Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-14T15:53:26.6133988Z Complete job name: build-and-test
+2026-12-14T15:53:26.7390358Z ##[group]Run actions/checkout@v4
+2026-12-14T15:53:26.7391854Z with:
+2026-12-14T15:53:26.7392782Z   repository: sharjahphc-create/examaker
+2026-12-14T15:53:26.7402237Z   token: ***
+2026-12-14T15:53:26.7403126Z   ssh-strict: true
+2026-12-14T15:53:26.7404015Z   ssh-user: git
+2026-12-14T15:53:26.7404925Z   persist-credentials: true
+2026-12-14T15:53:26.7405930Z   clean: true
+2026-12-14T15:53:26.7406838Z   sparse-checkout-cone-mode: true
+2026-12-14T15:53:26.7407919Z   fetch-depth: 1
+2026-12-14T15:53:26.7409051Z   fetch-tags: false
+2026-12-14T15:53:26.7409961Z   show-progress: true
+2026-12-14T15:53:26.7410860Z   lfs: false
+2026-12-14T15:53:26.7411698Z   submodules: false
+2026-12-14T15:53:26.7412616Z   set-safe-directory: true
+2026-12-14T15:53:26.7413684Z   allow-unsafe-pr-checkout: false
+2026-12-14T15:53:26.7415102Z ##[endgroup]
+2026-12-14T15:53:27.0129660Z Syncing repository: sharjahphc-create/examaker
+2026-12-14T15:53:27.0134503Z ##[group]Getting Git version info
+2026-12-14T15:53:27.0137104Z Working directory is '/home/runner/work/examaker/examaker'
+2026-12-14T15:53:27.0141116Z [command]/usr/bin/git version
+2026-12-14T15:53:27.0143040Z git version 2.56.1
+2026-12-14T15:53:27.0159739Z ##[endgroup]
+2026-12-14T15:53:27.0179761Z Temporarily overriding HOME='/home/runner/work/_temp/a869fca8-bcb4-4c10-9f5a-4819aaf34522' before making global git config changes
+2026-12-14T15:53:27.0184439Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T15:53:27.0200805Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/examaker/examaker
+2026-12-14T15:53:27.0258104Z Deleting the contents of '/home/runner/work/examaker/examaker'
+2026-12-14T15:53:27.0262794Z ##[group]Initializing the repository
+2026-12-14T15:53:27.0268010Z [command]/usr/bin/git init /home/runner/work/examaker/examaker
+2026-12-14T15:53:27.0372010Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-14T15:53:27.0375653Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-14T15:53:27.0379006Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-14T15:53:27.0389662Z hint: call:
+2026-12-14T15:53:27.0391314Z hint:
+2026-12-14T15:53:27.0393499Z hint: 	git config --global init.defaultBranch <name>
+2026-12-14T15:53:27.0396039Z hint:
+2026-12-14T15:53:27.0397636Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-14T15:53:27.0400880Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-14T15:53:27.0403442Z hint:
+2026-12-14T15:53:27.0404841Z hint: 	git branch -m <name>
+2026-12-14T15:53:27.0406428Z hint:
+2026-12-14T15:53:27.0408970Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-14T15:53:27.0411563Z Initialized empty Git repository in /home/runner/work/examaker/examaker/.git/
+2026-12-14T15:53:27.0415069Z [command]/usr/bin/git remote add origin https://github.com/sharjahphc-create/examaker
+2026-12-14T15:53:27.0466932Z ##[endgroup]
+2026-12-14T15:53:27.0469980Z ##[group]Disabling automatic garbage collection
+2026-12-14T15:53:27.0472955Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-14T15:53:27.0535712Z ##[endgroup]
+2026-12-14T15:53:27.0538870Z ##[group]Setting up auth
+2026-12-14T15:53:27.0541732Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T15:53:27.0595467Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-14T15:53:27.1096402Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T15:53:27.1138506Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-14T15:53:27.1440524Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T15:53:27.1481590Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-14T15:53:27.1773047Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-14T15:53:27.1816595Z ##[endgroup]
+2026-12-14T15:53:27.1820408Z ##[group]Fetching the repository
+2026-12-14T15:53:27.1829114Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +2e3172feabbb08cb9bb3c756646e15e8d1413d87:refs/remotes/origin/main
+2026-12-14T15:53:27.6117367Z From https://github.com/sharjahphc-create/examaker
+2026-12-14T15:53:27.6120203Z  * [new ref]         2e3172feabbb08cb9bb3c756646e15e8d1413d87 -> origin/main
+2026-12-14T15:53:27.6133332Z ##[endgroup]
+2026-12-14T15:53:27.6135118Z ##[group]Determining the checkout info
+2026-12-14T15:53:27.6136819Z ##[endgroup]
+2026-12-14T15:53:27.6137820Z [command]/usr/bin/git sparse-checkout disable
+2026-12-14T15:53:27.6195201Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-14T15:53:27.6227962Z ##[group]Checking out the ref
+2026-12-14T15:53:27.6234390Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-14T15:53:27.6390349Z Switched to a new branch 'main'
+2026-12-14T15:53:27.6394149Z branch 'main' set up to track 'origin/main'.
+2026-12-14T15:53:27.6403406Z ##[endgroup]
+2026-12-14T15:53:27.6451818Z [command]/usr/bin/git log -1 --format=%H
+2026-12-14T15:53:27.6478999Z 2e3172feabbb08cb9bb3c756646e15e8d1413d87
+2026-12-14T15:53:27.6905373Z ##[group]Run actions/setup-java@v4
+2026-12-14T15:53:27.6906479Z with:
+2026-12-14T15:53:27.6907529Z   distribution: temurin
+2026-12-14T15:53:27.6908605Z   java-version: 21
+2026-12-14T15:53:27.6909489Z   java-package: jdk
+2026-12-14T15:53:27.6910375Z   check-latest: false
+2026-12-14T15:53:27.6911268Z   server-id: github
+2026-12-14T15:53:27.6912173Z   server-username: GITHUB_ACTOR
+2026-12-14T15:53:27.6913210Z   server-password: GITHUB_TOKEN
+2026-12-14T15:53:27.6914263Z   overwrite-settings: true
+2026-12-14T15:53:27.6915216Z   job-status: success
+2026-12-14T15:53:27.6923932Z   token: ***
+2026-12-14T15:53:27.6924760Z ##[endgroup]
+2026-12-14T15:53:27.8871437Z ##[warning]setup-java v4 is deprecated and will no longer receive updates. Please migrate to actions/setup-java@v5.
+2026-12-14T15:53:27.8889004Z ##[group]Installed distributions
+2026-12-14T15:53:27.8917976Z Resolved Java 21.0.13+2 from tool-cache
+2026-12-14T15:53:27.8919447Z Setting Java 21.0.13+2 as the default
+2026-12-14T15:53:27.8932035Z (node:2384) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T15:53:27.8936366Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T15:53:27.8939432Z Creating toolchains.xml for JDK version 21 from temurin
+2026-12-14T15:53:27.9018123Z Writing to /home/runner/.m2/toolchains.xml
+2026-12-14T15:53:27.9019830Z 
+2026-12-14T15:53:27.9020552Z Java configuration:
+2026-12-14T15:53:27.9022112Z   Distribution: temurin
+2026-12-14T15:53:27.9023742Z   Version: 21.0.13+2
+2026-12-14T15:53:27.9025750Z   Path: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:27.9027463Z 
+2026-12-14T15:53:27.9029380Z ##[endgroup]
+2026-12-14T15:53:27.9057735Z Creating settings.xml with server-id: github
+2026-12-14T15:53:27.9069440Z Writing to /home/runner/.m2/settings.xml
+2026-12-14T15:53:27.9714766Z ##[group]Run gradle/actions/setup-gradle@v4
+2026-12-14T15:53:27.9715869Z with:
+2026-12-14T15:53:27.9716587Z   cache-disabled: false
+2026-12-14T15:53:27.9717426Z   cache-read-only: false
+2026-12-14T15:53:27.9718491Z   cache-write-only: false
+2026-12-14T15:53:27.9719431Z   cache-overwrite-existing: false
+2026-12-14T15:53:27.9720387Z   cache-cleanup: on-success
+2026-12-14T15:53:27.9721407Z   gradle-home-cache-includes: caches
+notifications
+
+2026-12-14T15:53:27.9722547Z   add-job-summary: always
+2026-12-14T15:53:27.9723483Z   add-job-summary-as-pr-comment: never
+2026-12-14T15:53:27.9724515Z   dependency-graph: disabled
+2026-12-14T15:53:27.9725611Z   dependency-graph-report-dir: dependency-graph-reports
+2026-12-14T15:53:27.9726907Z   dependency-graph-continue-on-failure: true
+2026-12-14T15:53:27.9728003Z   build-scan-publish: false
+2026-12-14T15:53:27.9729004Z   validate-wrappers: true
+2026-12-14T15:53:27.9729910Z   allow-snapshot-wrappers: false
+2026-12-14T15:53:27.9730962Z   gradle-home-cache-strict-match: false
+2026-12-14T15:53:27.9731995Z   workflow-job-context: null
+2026-12-14T15:53:27.9740730Z   github-token: ***
+2026-12-14T15:53:27.9741497Z env:
+2026-12-14T15:53:27.9742548Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:27.9744297Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:27.9745665Z ##[endgroup]
+2026-12-14T15:53:29.9481651Z Merged default JDK locations into /home/runner/.m2/toolchains.xml
+2026-12-14T15:53:29.9484104Z Preparing cache for cleanup.
+2026-12-14T15:53:29.9488744Z ##[group]Restore Gradle state from cache
+2026-12-14T15:53:30.0916925Z Cache hit for restore-key: gradle-home-v1|Linux-X64|build-and-test[5df42585ae8f8da228c604b8b4e8707c]-ce3611240e2a1f81c0ce3b0c29a81684c90569b0
+2026-12-14T15:53:30.9072886Z Received 59882903 of 59882903 (100.0%), 81.9 MBs/sec
+2026-12-14T15:53:30.9074969Z Cache Size: ~57 MB (59882903 B)
+2026-12-14T15:53:30.9119070Z [command]/usr/bin/tar -xf /home/runner/work/_temp/06e14033-2e47-42d5-91bf-28a35fbe43ae/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:31.1399201Z Cache restored successfully
+2026-12-14T15:53:31.1439638Z Restored cache entry with key gradle-home-v1|Linux-X64|build-and-test[5df42585ae8f8da228c604b8b4e8707c]-2e3172feabbb08cb9bb3c756646e15e8d1413d87 to /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 1193ms
+2026-12-14T15:53:31.3066887Z Cache hit for: gradle-instrumented-jars-v1-630f021380543b7f60dce009bc4ec529
+2026-12-14T15:53:31.3075285Z Cache hit for: gradle-wrapper-zips-v1-8c0de4c6bda6041d6e054bf825a89c98
+2026-12-14T15:53:31.3139599Z Cache hit for: gradle-generated-gradle-jars-v1-cb4b032a7d08b9bf1e84e9eacaebcc29
+2026-12-14T15:53:31.3168900Z Cache hit for: gradle-kotlin-dsl-v1-13ca644856b8cf08d097e2b645207e34
+2026-12-14T15:53:31.3292257Z Cache hit for: gradle-transforms-v1-935de89bcff7cb8ad5b5b02bf34ce1e4
+2026-12-14T15:53:31.3424718Z Cache hit for: gradle-dependencies-v1-233a5b39ed86cdad9d028b3c53fda960
+2026-12-14T15:53:31.3473939Z Cache hit for: gradle-groovy-dsl-v1-ebed4f7e746b15c26c34a9c2322233ee
+2026-12-14T15:53:31.6662874Z Received 70106 of 70106 (100.0%), 0.3 MBs/sec
+2026-12-14T15:53:31.6663707Z Cache Size: ~0 MB (70106 B)
+2026-12-14T15:53:31.6688676Z [command]/usr/bin/tar -xf /home/runner/work/_temp/4a45ff4f-90f5-48be-9446-78275a477c98/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:31.6872494Z Cache restored successfully
+2026-12-14T15:53:31.6874807Z Restored cache entry with key gradle-instrumented-jars-v1-630f021380543b7f60dce009bc4ec529 to /home/runner/.gradle/caches/jars-*/*/ in 542ms
+2026-12-14T15:53:31.6983850Z Received 111928 of 111928 (100.0%), 0.5 MBs/sec
+2026-12-14T15:53:31.6984568Z Cache Size: ~0 MB (111928 B)
+2026-12-14T15:53:31.7026326Z [command]/usr/bin/tar -xf /home/runner/work/_temp/d363217c-1b6b-4bc3-9866-8cb79389a9a4/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:31.7087342Z Received 89278 of 89278 (100.0%), 0.3 MBs/sec
+2026-12-14T15:53:31.7088386Z Cache Size: ~0 MB (89278 B)
+2026-12-14T15:53:31.7441907Z Cache restored successfully
+2026-12-14T15:53:31.7443679Z Restored cache entry with key gradle-groovy-dsl-v1-ebed4f7e746b15c26c34a9c2322233ee to /home/runner/.gradle/caches/*/groovy-dsl/*/ in 598ms
+2026-12-14T15:53:31.7456737Z [command]/usr/bin/tar -xf /home/runner/work/_temp/a5569b28-16f2-47f0-9810-f3a1835ae87a/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:31.7945561Z Cache restored successfully
+2026-12-14T15:53:31.7958996Z Restored cache entry with key gradle-kotlin-dsl-v1-13ca644856b8cf08d097e2b645207e34 to /home/runner/.gradle/caches/*/kotlin-dsl/accessors/*/,/home/runner/.gradle/caches/*/kotlin-dsl/scripts/*/ in 649ms
+2026-12-14T15:53:32.3021351Z Received 41993400 of 41993400 (100.0%), 46.4 MBs/sec
+2026-12-14T15:53:32.3022066Z Cache Size: ~40 MB (41993400 B)
+2026-12-14T15:53:32.4110126Z Received 54525952 of 220549966 (24.7%), 52.0 MBs/sec
+2026-12-14T15:53:32.4408513Z Received 83886080 of 136352286 (61.5%), 78.4 MBs/sec
+2026-12-14T15:53:32.4654619Z Received 62914560 of 573978275 (11.0%), 59.8 MBs/sec
+2026-12-14T15:53:32.5829463Z [command]/usr/bin/tar -xf /home/runner/work/_temp/25dfcdfe-1108-4ab4-b9dd-34c2c77e9c48/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:33.0039703Z Received 136352286 of 136352286 (100.0%), 82.4 MBs/sec
+2026-12-14T15:53:33.0041004Z Cache Size: ~130 MB (136352286 B)
+2026-12-14T15:53:33.0092483Z Cache restored successfully
+2026-12-14T15:53:33.0393611Z Restored cache entry with key gradle-generated-gradle-jars-v1-cb4b032a7d08b9bf1e84e9eacaebcc29 to /home/runner/.gradle/caches/9.3.1/generated-gradle-jars/gradle-api-9.3.1.jar in 1895ms
+2026-12-14T15:53:33.0453559Z [command]/usr/bin/tar -xf /home/runner/work/_temp/00f1b6a2-e29b-48a7-a71b-dac387472217/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:33.3504921Z Cache restored successfully
+2026-12-14T15:53:33.3594482Z Restored cache entry with key gradle-wrapper-zips-v1-8c0de4c6bda6041d6e054bf825a89c98 to /home/runner/.gradle/wrapper/dists/gradle-9.3.1-bin/23ovyewtku6u96viwx3xl3oks in 2214ms
+2026-12-14T15:53:33.4126993Z Received 159383552 of 220549966 (72.3%), 76.0 MBs/sec
+2026-12-14T15:53:33.4652111Z Received 171966464 of 573978275 (30.0%), 81.9 MBs/sec
+2026-12-14T15:53:33.7868556Z Received 220549966 of 220549966 (100.0%), 88.5 MBs/sec
+2026-12-14T15:53:33.7871568Z Cache Size: ~210 MB (220549966 B)
+2026-12-14T15:53:33.8447317Z [command]/usr/bin/tar -xf /home/runner/work/_temp/efe47835-cebf-4964-8b26-16e66ef4cd28/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:34.4672084Z Received 331350016 of 573978275 (57.7%), 105.2 MBs/sec
+2026-12-14T15:53:35.4673394Z Received 503316480 of 573978275 (87.7%), 119.9 MBs/sec
+2026-12-14T15:53:36.0368842Z Received 573978275 of 573978275 (100.0%), 119.7 MBs/sec
+2026-12-14T15:53:36.0370909Z Cache Size: ~547 MB (573978275 B)
+2026-12-14T15:53:36.0455705Z [command]/usr/bin/tar -xf /home/runner/work/_temp/28b872ea-1dc0-46a4-8764-b35ee4b9c917/cache.tzst -P -C /home/runner/work/examaker/examaker --use-compress-program unzstd
+2026-12-14T15:53:36.4334187Z Cache restored successfully
+2026-12-14T15:53:36.4685595Z Restored cache entry with key gradle-transforms-v1-935de89bcff7cb8ad5b5b02bf34ce1e4 to /home/runner/.gradle/caches/transforms-4/*/,/home/runner/.gradle/caches/*/transforms/*/ in 5321ms
+2026-12-14T15:53:37.2381192Z Cache restored successfully
+2026-12-14T15:53:37.2634401Z Restored cache entry with key gradle-dependencies-v1-233a5b39ed86cdad9d028b3c53fda960 to /home/runner/.gradle/caches/modules-*/files-*/*/*/*/* in 6117ms
+2026-12-14T15:53:37.2790330Z ##[endgroup]
+2026-12-14T15:53:37.2874857Z ##[group]All Gradle Wrapper jars are valid
+2026-12-14T15:53:37.2876257Z ✓ Found known Gradle Wrapper JAR files:
+2026-12-14T15:53:37.2877467Z   b3a875ddc1f044746e1b1a55f645584505f4a10438c1afea9f15e92a7c42ec13 gradle/wrapper/gradle-wrapper.jar
+2026-12-14T15:53:37.2878927Z ##[endgroup]
+2026-12-14T15:53:37.3269883Z ##[group]Run chmod +x ./gradlew
+2026-12-14T15:53:37.3270484Z [36;1mchmod +x ./gradlew[0m
+2026-12-14T15:53:37.3318839Z shell: /usr/bin/bash -e {0}
+2026-12-14T15:53:37.3319173Z env:
+2026-12-14T15:53:37.3319544Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:37.3320131Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:37.3320605Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:53:37.3320956Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:53:37.3321300Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:53:37.3321648Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:53:37.3322134Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:53:37.3322681Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:53:37.3323103Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:53:37.3323416Z ##[endgroup]
+2026-12-14T15:53:37.3485719Z ##[group]Run if [ ! -f debug.keystore ]; then
+2026-12-14T15:53:37.3486195Z [36;1mif [ ! -f debug.keystore ]; then[0m
+2026-12-14T15:53:37.3486629Z [36;1m  keytool -genkeypair -keystore debug.keystore \[0m
+2026-12-14T15:53:37.3487150Z [36;1m    -storepass android -alias androiddebugkey -keypass android \[0m
+2026-12-14T15:53:37.3487634Z [36;1m    -keyalg RSA -keysize 2048 -validity 10000 \[0m
+2026-12-14T15:53:37.3488042Z [36;1m    -dname "CN=Android Debug,O=Android,C=US"[0m
+2026-12-14T15:53:37.3488639Z [36;1mfi[0m
+2026-12-14T15:53:37.3521591Z shell: /usr/bin/bash -e {0}
+2026-12-14T15:53:37.3521908Z env:
+2026-12-14T15:53:37.3522276Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:37.3522843Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:37.3523343Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:53:37.3523705Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:53:37.3524107Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:53:37.3524467Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:53:37.3525294Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:53:37.3525831Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:53:37.3526198Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:53:37.3526511Z ##[endgroup]
+2026-12-14T15:53:38.7802890Z Generating 2,048 bit RSA key pair and self-signed certificate (SHA384withRSA) with a validity of 10,000 days
+2026-12-14T15:53:38.7804282Z 	for: CN=Android Debug, O=Android, C=US
+2026-12-14T15:53:39.4227193Z ##[group]Run SERVER_SPEC_URL="https://raw.githubusercontent.com/sharjahphc-create/Examaker-Server/main/api/openapi.yaml"
+2026-12-14T15:53:39.4228992Z [36;1mSERVER_SPEC_URL="https://raw.githubusercontent.com/sharjahphc-create/Examaker-Server/main/api/openapi.yaml"[0m
+2026-12-14T15:53:39.4229808Z [36;1mif curl -fsSL "$SERVER_SPEC_URL" -o /tmp/server-openapi.yaml; then[0m
+2026-12-14T15:53:39.4230340Z [36;1m  diff -u api/openapi.yaml /tmp/server-openapi.yaml[0m
+2026-12-14T15:53:39.4230734Z [36;1melse[0m
+2026-12-14T15:53:39.4231302Z [36;1m  echo "::warning::Could not fetch server api/openapi.yaml (network error or private repository); skipping contract drift check."[0m
+2026-12-14T15:53:39.4231924Z [36;1mfi[0m
+2026-12-14T15:53:39.4264883Z shell: /usr/bin/bash -e {0}
+2026-12-14T15:53:39.4265187Z env:
+2026-12-14T15:53:39.4265545Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:39.4266153Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:39.4266637Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:53:39.4266987Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:53:39.4267332Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:53:39.4267672Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:53:39.4268364Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:53:39.4268965Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:53:39.4269350Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:53:39.4269656Z ##[endgroup]
+2026-12-14T15:53:39.5678022Z ##[group]Run ./gradlew :app:compileDebugKotlin
+2026-12-14T15:53:39.5678803Z [36;1m./gradlew :app:compileDebugKotlin[0m
+2026-12-14T15:53:39.5711826Z shell: /usr/bin/bash -e {0}
+2026-12-14T15:53:39.5712151Z env:
+2026-12-14T15:53:39.5712537Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:39.5713119Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:53:39.5713599Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:53:39.5713970Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:53:39.5714322Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:53:39.5714681Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:53:39.5715176Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:53:39.5715733Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:53:39.5716102Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:53:39.5716458Z ##[endgroup]
+2026-12-14T15:53:40.8948102Z Starting a Gradle Daemon (subsequent builds will be faster)
+2026-12-14T15:53:45.8969947Z Calculating task graph as no cached configuration is available for tasks: :app:compileDebugKotlin
+2026-12-14T15:53:57.2039493Z > Task :app:preBuild UP-TO-DATE
+2026-12-14T15:53:57.2058760Z > Task :app:preDebugBuild UP-TO-DATE
+2026-12-14T15:53:57.3948884Z > Task :app:generateDebugBuildConfig FROM-CACHE
+2026-12-14T15:53:57.3950206Z > Task :app:generateDebugResources
+2026-12-14T15:53:57.8938978Z > Task :app:packageDebugResources
+2026-12-14T15:53:57.9937506Z > Task :app:processDebugNavigationResources
+2026-12-14T15:53:58.9959380Z > Task :app:parseDebugLocalResources
+2026-12-14T15:53:58.9989054Z > Task :app:generateDebugRFile
+2026-12-14T15:54:08.5985501Z > Task :app:kspDebugKotlin
+2026-12-14T15:54:38.5949083Z > Task :app:compileDebugKotlin
+2026-12-14T15:54:42.8970728Z w: file:///home/runner/work/examaker/examaker/app/src/main/java/com/example/ui/screens/JoinScreen.kt:445:43 'val Icons.Filled.ReceiptLong: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ReceiptLong.
+2026-12-14T15:54:44.4941883Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_4-1797263626975.json
+2026-12-14T15:54:44.5938518Z 
+2026-12-14T15:54:44.5955822Z [Incubating] Problems report is available at: file:///home/runner/work/examaker/examaker/build/reports/problems/problems-report.html
+2026-12-14T15:54:44.5956875Z 
+2026-12-14T15:54:44.5957234Z BUILD SUCCESSFUL in 1m 4s
+2026-12-14T15:54:44.5957838Z 8 actionable tasks: 7 executed, 1 from cache
+2026-12-14T15:54:44.5958695Z Configuration cache entry stored.
+2026-12-14T15:54:44.9624133Z ##[group]Run ./gradlew :app:testDebugUnitTest
+2026-12-14T15:54:44.9624597Z [36;1m./gradlew :app:testDebugUnitTest[0m
+2026-12-14T15:54:44.9657814Z shell: /usr/bin/bash -e {0}
+2026-12-14T15:54:44.9658355Z env:
+2026-12-14T15:54:44.9658790Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:54:44.9659345Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:54:44.9659813Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:54:44.9660171Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:54:44.9660501Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:54:44.9660843Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:54:44.9661325Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:54:44.9661864Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:54:44.9662226Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:54:44.9662593Z ##[endgroup]
+2026-12-14T15:54:45.9126691Z Calculating task graph as no cached configuration is available for tasks: :app:testDebugUnitTest
+2026-12-14T15:54:48.4163077Z > Task :app:generateDebugAssets UP-TO-DATE
+2026-12-14T15:54:48.4229708Z > Task :app:preBuild UP-TO-DATE
+2026-12-14T15:54:48.4269377Z > Task :app:preDebugUnitTestBuild UP-TO-DATE
+2026-12-14T15:54:48.4298964Z > Task :app:preDebugBuild UP-TO-DATE
+2026-12-14T15:54:48.4379072Z > Task :app:javaPreCompileDebugUnitTest FROM-CACHE
+2026-12-14T15:54:48.4409093Z > Task :app:generateDebugResources UP-TO-DATE
+2026-12-14T15:54:48.4410443Z > Task :app:processDebugNavigationResources UP-TO-DATE
+2026-12-14T15:54:48.4510202Z > Task :app:generateDebugBuildConfig UP-TO-DATE
+2026-12-14T15:54:48.4511702Z > Task :app:javaPreCompileDebug FROM-CACHE
+2026-12-14T15:54:48.4512797Z > Task :app:mapDebugSourceSetPaths
+2026-12-14T15:54:48.4513740Z > Task :app:packageDebugResources UP-TO-DATE
+2026-12-14T15:54:48.5100479Z > Task :app:parseDebugLocalResources UP-TO-DATE
+2026-12-14T15:54:48.5129229Z > Task :app:compileDebugNavigationResources FROM-CACHE
+2026-12-14T15:54:48.5159218Z > Task :app:generateDebugRFile UP-TO-DATE
+2026-12-14T15:54:48.5160690Z > Task :app:kspDebugKotlin UP-TO-DATE
+2026-12-14T15:54:48.5189458Z > Task :app:createDebugCompatibleScreenManifests
+2026-12-14T15:54:48.6149855Z > Task :app:extractDeepLinksDebug FROM-CACHE
+2026-12-14T15:54:48.6180089Z > Task :app:compileDebugKotlin UP-TO-DATE
+2026-12-14T15:54:48.9129979Z > Task :app:processDebugMainManifest FROM-CACHE
+2026-12-14T15:54:49.0104754Z > Task :app:checkDebugAarMetadata
+2026-12-14T15:54:49.0149236Z > Task :app:processDebugManifest FROM-CACHE
+2026-12-14T15:54:49.0209612Z > Task :app:processDebugManifestForPackage FROM-CACHE
+2026-12-14T15:54:49.3139618Z > Task :app:mergeDebugAssets
+2026-12-14T15:54:49.5149729Z > Task :app:processDebugJavaRes
+2026-12-14T15:54:49.9099831Z > Task :app:processDebugUnitTestManifest
+2026-12-14T15:54:51.8109766Z > Task :app:mergeDebugResources
+2026-12-14T15:54:52.8097538Z > Task :app:compileDebugJavaWithJavac
+2026-12-14T15:54:53.2104743Z > Task :app:processDebugResources
+2026-12-14T15:54:53.2143145Z > Task :app:packageDebugUnitTestForUnitTest
+2026-12-14T15:54:53.3116670Z > Task :app:bundleDebugClassesToCompileJar
+2026-12-14T15:54:53.3149407Z > Task :app:generateDebugUnitTestConfig
+2026-12-14T15:54:53.3158915Z > Task :app:bundleDebugClassesToRuntimeJar
+2026-12-14T15:54:53.6109866Z > Task :app:kspDebugUnitTestKotlin
+2026-12-14T15:55:01.6119790Z > Task :app:compileDebugUnitTestKotlin
+2026-12-14T15:55:01.6124586Z > Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+2026-12-14T15:55:01.6126607Z > Task :app:processDebugUnitTestJavaRes
+2026-12-14T15:55:18.6100608Z 
+2026-12-14T15:55:18.6101533Z > Task :app:testDebugUnitTest
+2026-12-14T15:55:18.6102021Z 
+2026-12-14T15:55:18.6105564Z Phase2SecurityHardeningTest > live WebSocket enforces single socket, *** header, and stops cleanly on 1008 or backs off on 1013 FAILED
+2026-12-14T15:55:18.6128521Z     java.lang.AssertionError: Case A timed out/failed: kotlinx.coroutines.TimeoutCancellationException: Timed out waiting for 4000 ms; events=[ConnectionDegraded(retryAfterMs=null, closeCode=null), ConnectionDegraded(retryAfterMs=null, closeCode=null), ConnectionDegraded(retryAfterMs=null, closeCode=null)]; serverErrors=[SSLHandshakeException: Unable to make java.net.InetAddress$InetAddressHolder java.net.InetAddress.holder() accessible: module java.base does not "opens java.net" to unnamed module @587e5365, SSLHandshakeException: Unable to make java.net.InetAddress$InetAddressHolder java.net.InetAddress.holder() accessible: module java.base does not "opens java.net" to unnamed module @587e5365, SSLHandshakeException: Unable to make java.net.InetAddress$InetAddressHolder java.net.InetAddress.holder() accessible: module java.base does not "opens java.net" to unnamed module @587e5365]; connections=3
+2026-12-14T15:55:18.6134675Z         at org.junit.Assert.fail(Assert.java:89)
+2026-12-14T15:55:18.6135572Z         at org.junit.Assert.assertTrue(Assert.java:42)
+2026-12-14T15:55:18.6137532Z         at com.example.Phase2SecurityHardeningTest$live WebSocket enforces single socket, *** header, and stops cleanly on 1008 or backs off on 1013$1.invokeSuspend(Phase2SecurityHardeningTest.kt:617)
+2026-12-14T15:55:18.6139901Z         at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)
+2026-12-14T15:55:18.6141282Z         at kotlinx.coroutines.internal.ScopeCoroutine.afterResume(Scopes.kt:35)
+2026-12-14T15:55:18.6142623Z         at kotlinx.coroutines.AbstractCoroutine.resumeWith(AbstractCoroutine.kt:101)
+2026-12-14T15:55:18.6144031Z         at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:47)
+2026-12-14T15:55:18.6145420Z         at kotlinx.coroutines.internal.ScopeCoroutine.afterResume(Scopes.kt:35)
+2026-12-14T15:55:18.6146663Z         at kotlinx.coroutines.AbstractCoroutine.resumeWith(AbstractCoroutine.kt:101)
+2026-12-14T15:55:18.6148106Z         at kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:47)
+2026-12-14T15:55:18.6149605Z         at kotlinx.coroutines.DispatchedTask.run(DispatchedTask.kt:98)
+2026-12-14T15:55:18.6150883Z         at kotlinx.coroutines.EventLoopImplBase.processNextEvent(EventLoop.common.kt:263)
+2026-12-14T15:55:18.6152230Z         at kotlinx.coroutines.BlockingCoroutine.joinBlocking(Builders.kt:94)
+2026-12-14T15:55:18.6153388Z         at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking(Builders.kt:70)
+2026-12-14T15:55:18.6154562Z         at kotlinx.coroutines.BuildersKt.runBlocking(Unknown Source)
+2026-12-14T15:55:18.6155702Z         at kotlinx.coroutines.BuildersKt__BuildersKt.runBlocking$default(Builders.kt:48)
+2026-12-14T15:55:18.6156992Z         at kotlinx.coroutines.BuildersKt.runBlocking$default(Unknown Source)
+2026-12-14T15:55:18.6159223Z         at com.example.Phase2SecurityHardeningTest.live WebSocket enforces single socket, *** header, and stops cleanly on 1008 or backs off on 1013(Phase2SecurityHardeningTest.kt:515)
+2026-12-14T15:55:23.1101741Z 
+2026-12-14T15:55:23.1102449Z 75 tests completed, 1 failed
+2026-12-14T15:55:23.2118862Z 
+2026-12-14T15:55:23.2118888Z 
+2026-12-14T15:55:23.2149233Z > Task :app:testDebugUnitTest FAILED
+2026-12-14T15:55:23.2150612Z FAILURE: Build failed with an exception.
+2026-12-14T15:55:23.2179232Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_5-1797263685893.json
+2026-12-14T15:55:23.2180280Z 
+2026-12-14T15:55:23.2180730Z 32 actionable tasks: 17 executed, 7 from cache, 8 up-to-date
+2026-12-14T15:55:23.2181559Z * What went wrong:
+2026-12-14T15:55:23.2183562Z Configuration cache entry stored.
+2026-12-14T15:55:23.2184341Z Execution failed for task ':app:testDebugUnitTest'.
+2026-12-14T15:55:23.2185894Z > There were failing tests. See the report at: file:///home/runner/work/examaker/examaker/app/build/reports/tests/testDebugUnitTest/index.html
+2026-12-14T15:55:23.2187086Z 
+2026-12-14T15:55:23.2187423Z * Try:
+2026-12-14T15:55:23.2188814Z > Run with --scan to get full insights from a Build Scan (powered by Develocity).
+2026-12-14T15:55:23.2189693Z 
+2026-12-14T15:55:23.2190030Z BUILD FAILED in 38s
+2026-12-14T15:55:23.2640883Z ##[error]Process completed with exit code 1.
+2026-12-14T15:55:23.2742513Z ##[group]Run actions/upload-artifact@v4
+2026-12-14T15:55:23.2743112Z with:
+2026-12-14T15:55:23.2743580Z   name: room-schemas
+2026-12-14T15:55:23.2744052Z   path: app/schemas/
+2026-12-14T15:55:23.2744485Z   if-no-files-found: warn
+2026-12-14T15:55:23.2744974Z   compression-level: 6
+2026-12-14T15:55:23.2745452Z   overwrite: false
+2026-12-14T15:55:23.2745926Z   include-hidden-files: false
+2026-12-14T15:55:23.2746410Z env:
+2026-12-14T15:55:23.2746996Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:55:23.2747965Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:55:23.2749143Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:55:23.2749770Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:55:23.2750361Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:55:23.2750970Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:55:23.2751932Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:55:23.2752919Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:55:23.2753589Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:55:23.2754149Z ##[endgroup]
+2026-12-14T15:55:23.4647191Z (node:2925) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T15:55:23.4647953Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T15:55:23.4819866Z With the provided path, there will be 5 files uploaded
+2026-12-14T15:55:23.4821732Z Artifact name is valid!
+2026-12-14T15:55:23.4822500Z Root directory input is valid!
+2026-12-14T15:55:23.7386231Z Beginning upload of artifact content to blob storage
+2026-12-14T15:55:23.7662222Z (node:2925) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-14T15:55:23.8729162Z Uploaded bytes 7786
+2026-12-14T15:55:23.9085914Z Finished uploading artifact content to blob storage!
+2026-12-14T15:55:23.9087212Z SHA256 digest of uploaded artifact zip is 6f89cfc3e277391b921efe8d927ed137dccb4f91508f161cd04cb5d03af39bff
+2026-12-14T15:55:23.9088851Z Finalizing artifact upload
+2026-12-14T15:55:24.2635454Z Artifact room-schemas.zip successfully finalized. Artifact ID 16775731348
+2026-12-14T15:55:24.2636935Z Artifact room-schemas has been successfully uploaded! Final size is 7786 bytes. Artifact ID is 16775731348
+2026-12-14T15:55:24.2643047Z Artifact download URL: https://github.com/sharjahphc-create/examaker/actions/runs/49327530073/artifacts/16775731348
+2026-12-14T15:55:24.2806745Z ##[group]Run actions/upload-artifact@v4
+2026-12-14T15:55:24.2807103Z with:
+2026-12-14T15:55:24.2807364Z   name: unit-test-report
+2026-12-14T15:55:24.2807703Z   path: app/build/reports/tests/testDebugUnitTest/
+2026-12-14T15:55:24.2808064Z   if-no-files-found: ignore
+2026-12-14T15:55:24.2808895Z   compression-level: 6
+2026-12-14T15:55:24.2809165Z   overwrite: false
+2026-12-14T15:55:24.2809426Z   include-hidden-files: false
+2026-12-14T15:55:24.2809713Z env:
+2026-12-14T15:55:24.2810059Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:55:24.2810615Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-14T15:55:24.2811127Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-14T15:55:24.2825925Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-14T15:55:24.2826341Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-14T15:55:24.2826708Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-14T15:55:24.2827240Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-14T15:55:24.2827774Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-14T15:55:24.2828320Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-14T15:55:24.2828670Z ##[endgroup]
+2026-12-14T15:55:24.4519607Z (node:2938) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T15:55:24.4520529Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T15:55:24.4675149Z With the provided path, there will be 17 files uploaded
+2026-12-14T15:55:24.4681729Z Artifact name is valid!
+2026-12-14T15:55:24.4682289Z Root directory input is valid!
+2026-12-14T15:55:24.7505026Z Beginning upload of artifact content to blob storage
+2026-12-14T15:55:24.7918809Z (node:2938) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-14T15:55:24.8939047Z Uploaded bytes 23372
+2026-12-14T15:55:24.9256144Z Finished uploading artifact content to blob storage!
+2026-12-14T15:55:24.9257448Z SHA256 digest of uploaded artifact zip is 64b39de81fe970fef9a8a0200dee3ac9e53b6c0cb25da667e9a37268a8abb61d
+2026-12-14T15:55:24.9259382Z Finalizing artifact upload
+2026-12-14T15:55:25.2739328Z Artifact unit-test-report.zip successfully finalized. Artifact ID 16776011635
+2026-12-14T15:55:25.2740580Z Artifact unit-test-report has been successfully uploaded! Final size is 23372 bytes. Artifact ID is 16776011635
+2026-12-14T15:55:25.2748582Z Artifact download URL: https://github.com/sharjahphc-create/examaker/actions/runs/49327530073/artifacts/16776011635
+2026-12-14T15:55:25.3010730Z Post job cleanup.
+2026-12-14T15:55:25.5557021Z In post-action step
+2026-12-14T15:55:25.5572153Z ##[group]Stopping Gradle daemons
+2026-12-14T15:55:25.5573491Z Stopping Gradle daemons for /home/runner/.gradle/wrapper/dists/gradle-9.3.1-bin/23ovyewtku6u96viwx3xl3oks/gradle-9.3.1
+2026-12-14T15:55:25.5590375Z [command]/home/runner/.gradle/wrapper/dists/gradle-9.3.1-bin/23ovyewtku6u96viwx3xl3oks/gradle-9.3.1/bin/gradle --stop
+2026-12-14T15:55:26.3785563Z Stopping Daemon(s)
+2026-12-14T15:55:26.3785919Z 1 Daemon stopped
+2026-12-14T15:55:26.3912250Z ##[endgroup]
+2026-12-14T15:55:26.3914393Z Not performing cache-cleanup due to build failure
+2026-12-14T15:55:26.3915641Z ##[group]Caching Gradle state
+2026-12-14T15:55:26.4153738Z Not saving configuration-cache state, as no encryption key was provided
+2026-12-14T15:55:28.0494689Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/examaker/examaker --files-from manifest.txt --use-compress-program zstdmt
+2026-12-14T15:55:30.9929467Z Sent 19374522 of 220701114 (8.8%), 18.5 MBs/sec
+2026-12-14T15:55:31.5478761Z Sent 220701114 of 220701114 (100.0%), 135.4 MBs/sec
+2026-12-14T15:55:31.7245413Z Saved cache entry with key gradle-transforms-v1-8b425291970585e6c3f64c0bbf2c69ad from /home/runner/.gradle/caches/transforms-4/*/,/home/runner/.gradle/caches/*/transforms/*/ in 4296ms
+2026-12-14T15:55:32.7812635Z [command]/usr/bin/tar --posix -cf cache.tzst --exclude cache.tzst -P -C /home/runner/work/examaker/examaker --files-from manifest.txt --use-compress-program zstdmt
+2026-12-14T15:55:34.1304511Z Sent 49217536 of 63513297 (77.5%), 46.9 MBs/sec
+2026-12-14T15:55:34.8506556Z Sent 63513297 of 63513297 (100.0%), 35.2 MBs/sec
+2026-12-14T15:55:34.9811985Z Saved cache entry with key gradle-home-v1|Linux-X64|build-and-test[5df42585ae8f8da228c604b8b4e8707c]-2e3172feabbb08cb9bb3c756646e15e8d1413d87 from /home/runner/.gradle/caches,/home/runner/.gradle/notifications,/home/runner/.gradle/.setup-gradle in 2216ms
+2026-12-14T15:55:34.9814296Z ##[endgroup]
+2026-12-14T15:55:34.9820129Z Generating Job Summary
+2026-12-14T15:55:34.9835463Z Completed post-action step
+2026-12-14T15:55:35.0106760Z Post job cleanup.
+2026-12-14T15:55:35.1509000Z (node:3015) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-14T15:55:35.1509991Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-14T15:55:35.1683742Z Post job cleanup.
+2026-12-14T15:55:35.2688929Z [command]/usr/bin/git version
+2026-12-14T15:55:35.2728761Z git version 2.56.1
+2026-12-14T15:55:35.2764536Z Temporarily overriding HOME='/home/runner/work/_temp/835a6e7f-3dc0-484f-8255-c9c08582cd27' before making global git config changes
+2026-12-14T15:55:35.2766141Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-14T15:55:35.2770913Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/examaker/examaker
+2026-12-14T15:55:35.2813294Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-14T15:55:35.2853644Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-14T15:55:35.3174790Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-14T15:55:35.3202106Z http.https://github.com/.extraheader
+2026-12-14T15:55:35.3216724Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-14T15:55:35.3256166Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-14T15:55:35.3633520Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-14T15:55:35.3680298Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-14T15:55:35.4133380Z Cleaning up orphan processes
+2026-12-14T15:55:35.4620013Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-java@v4, actions/upload-artifact@v4, gradle/actions/setup-gradle@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

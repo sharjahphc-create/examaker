@@ -72,6 +72,7 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.Security
 import java.security.Signature
 import java.security.cert.CertificateExpiredException
 import java.security.cert.CertificateFactory
@@ -513,20 +514,27 @@ class Phase2SecurityHardeningTest {
 
     @Test
     fun `live WebSocket enforces single socket, Bearer upgrade header, and stops cleanly on 1008 or backs off on 1013`() = runBlocking {
-        val certBundle = generateSelfSignedCert(
-            notBefore = Date(System.currentTimeMillis() - 60_000L),
-            notAfter = Date(System.currentTimeMillis() + 3_600_000L),
-        )
-        val connectionCount = AtomicInteger(0)
-        val observedAuthHeaders = CopyOnWriteArrayList<String>()
-        val observedQueries = CopyOnWriteArrayList<String>()
+        // Earlier Robolectric tests in the same Gradle worker JVM register Conscrypt globally, which fails
+        // InetAddress reflection on JDK 21 without --add-opens. Temporarily use standard SunJSSE for this JVM test.
+        val priorConscrypt = Security.getProvider("Conscrypt")
+        if (priorConscrypt != null) {
+            Security.removeProvider("Conscrypt")
+        }
+        try {
+            val certBundle = generateSelfSignedCert(
+                notBefore = Date(System.currentTimeMillis() - 60_000L),
+                notAfter = Date(System.currentTimeMillis() + 3_600_000L),
+            )
+            val connectionCount = AtomicInteger(0)
+            val observedAuthHeaders = CopyOnWriteArrayList<String>()
+            val observedQueries = CopyOnWriteArrayList<String>()
 
-        val sslContext = SSLContext.getInstance("TLS").apply {
-            init(certBundle.keyManagerFactory.keyManagers, null, null)
-        }
-        val serverSocket = (sslContext.serverSocketFactory.createServerSocket(0) as SSLServerSocket).apply {
-            soTimeout = 5_000
-        }
+            val sslContext = SSLContext.getInstance("TLS").apply {
+                init(certBundle.keyManagerFactory.keyManagers, null, null)
+            }
+            val serverSocket = (sslContext.serverSocketFactory.createServerSocket(0) as SSLServerSocket).apply {
+                soTimeout = 5_000
+            }
 
         val serverErrors = CopyOnWriteArrayList<String>()
         val closeCodeToSend = AtomicInteger(1008)
@@ -633,9 +641,14 @@ class Phase2SecurityHardeningTest {
             assertTrue(firstDegraded.single() is LiveServerEvent.ConnectionDegraded)
             assertEquals(1013, (firstDegraded.single() as LiveServerEvent.ConnectionDegraded).closeCode)
             assertTrue("Unexpected server errors: $serverErrors", serverErrors.isEmpty())
+            } finally {
+                serverSocket.close()
+                serverThread.join(500)
+            }
         } finally {
-            serverSocket.close()
-            serverThread.join(500)
+            if (priorConscrypt != null) {
+                Security.insertProviderAt(priorConscrypt, 1)
+            }
         }
     }
 
